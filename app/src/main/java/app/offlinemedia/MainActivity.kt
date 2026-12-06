@@ -234,6 +234,7 @@ private fun OfflineMediaApp(
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(SortMode.RESUME_FIRST) }
     var showSettings by remember { mutableStateOf(false) }
+    var showQuickGuide by remember { mutableStateOf(false) }
     var deleteDelayDays by remember { mutableIntStateOf(VideoStore.getDeleteDelayDays(context)) }
     var watchedPercent by remember { mutableIntStateOf(VideoStore.getWatchedThresholdPercent(context)) }
     var skipBackSeconds by remember { mutableIntStateOf(VideoStore.getSkipBackSeconds(context)) }
@@ -379,6 +380,12 @@ private fun OfflineMediaApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(hasPermission) {
+        if (hasPermission && !VideoStore.hasSeenQuickGuide(context)) {
+            showQuickGuide = true
+        }
     }
 
     LaunchedEffect(refreshTrigger, hasPermission) {
@@ -769,6 +776,22 @@ private fun OfflineMediaApp(
                         )
                     }
 
+                    OutlinedButton(
+                        onClick = {
+                            showSettings = false
+                            showQuickGuide = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Kurzanleitung & Tipps",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
                     // 2. Delete delay after watched
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -947,13 +970,13 @@ private fun OfflineMediaApp(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = "2x-Tempo bei Gedrückthalten",
+                                text = "Tempo bei Gedrückthalten",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "Rechts gedrückt halten im Player = 2x Tempo",
+                                text = "Rechts = 2x, links = 0.5x, seitlich wischen zum Speichern",
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )
@@ -1014,6 +1037,70 @@ private fun OfflineMediaApp(
             }
         )
     }
+
+    if (showQuickGuide) {
+        QuickGuideDialog(
+            onDismiss = {
+                VideoStore.markQuickGuideSeen(context)
+                showQuickGuide = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun QuickGuideDialog(onDismiss: () -> Unit) {
+    val tips = remember {
+        listOf(
+            "Tempo beim Halten" to "Rechts gedrückt halten = 2x, links = 0.5x. Beim Halten seitlich wischen, um das Tempo (0.5x – 2x) dauerhaft zu speichern.",
+            "Zoom bis 10x" to "Mit zwei Fingern im Video-Player und PDF-Viewer stufenlos hineinzoomen und verschieben.",
+            "WLAN-Streamen (Cast)" to "Cast-Symbol oben rechts im Player antippen → QR-Code scannen oder Link im Browser auf Laptop, iPad, Handy oder TV im selben WLAN öffnen.",
+            "PDF-Textmodus" to "Oben im PDF-Viewer auf „Text“ tippen, um PDFs wie ein E-Book fließend zu lesen.",
+            "E-Book-Reader" to "Mitte tippen für „Aa“ (4 Schriften, Kursiv-Schalter, Themen). Lautstärketasten blättern mit.",
+            "Zufall & Vorrats-Alarm" to "Ganz oben „Zufälliges Video abspielen“. In den Einstellungen lässt sich eine Warnung aktivieren, wenn dein Videovorrat knapp wird.",
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MinimalColors.SurfaceElevated,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = { Text("Kurzanleitung & Tipps", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                tips.forEach { (heading, body) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = heading,
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = body,
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MinimalColors.PillActiveBg,
+                    contentColor = MinimalColors.PillActiveFg,
+                )
+            ) {
+                Text("Verstanden", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }
 
 @Composable

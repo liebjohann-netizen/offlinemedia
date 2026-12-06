@@ -73,6 +73,7 @@ object VideoStore {
     private const val KEY_HOLD_FOR_2X = "hold_for_2x_enabled"
     private const val KEY_LOW_VIDEO_HOURS = "low_video_hours_threshold"
     private const val KEY_LOW_VIDEO_NOTIFIED = "low_video_notified"
+    private const val KEY_SEEN_QUICK_GUIDE = "seen_quick_guide_v1"
     private const val CHANNEL_LOW_VIDEO = "low_video_supply"
     private const val NOTIF_ID_LOW_VIDEO = 4102
 
@@ -154,6 +155,13 @@ object VideoStore {
 
     fun setHoldFor2xEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_HOLD_FOR_2X, enabled).apply()
+    }
+
+    fun hasSeenQuickGuide(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SEEN_QUICK_GUIDE, false)
+
+    fun markQuickGuideSeen(context: Context) {
+        prefs(context).edit().putBoolean(KEY_SEEN_QUICK_GUIDE, true).apply()
     }
 
     /** 0 = Aus, sonst Stunden-Schwelle für Benachrichtigung bei wenig Videomaterial (Standard: 2). */
