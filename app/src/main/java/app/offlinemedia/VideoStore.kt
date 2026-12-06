@@ -52,6 +52,9 @@ data class VideoItem(
 ) {
     val isWatched: Boolean get() = watchedAt > 0L
 
+    /** Episodes live in Movies/YouTube/Serien/<Show>/…: played in order, never picked at random. */
+    val isSeries: Boolean get() = relativePath.startsWith("${VideoStore.SERIES_DIR}/")
+
     val progressFraction: Float
         get() = if (durationMs > 0L && positionMs > 0L) {
             (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -80,6 +83,7 @@ object VideoStore {
     private const val NOTIF_ID_LOW_VIDEO = 4102
 
     const val YOUTUBE_ROOT_PATH = "/storage/emulated/0/Movies/YouTube"
+    const val SERIES_DIR = "Serien"
     private const val EVENTS_FILE_NAME = ".offlinemedia-events.json"
 
     val SCAN_ROOTS = listOf(
@@ -649,7 +653,10 @@ object VideoStore {
                             "$fallbackFolder/${f.relativeTo(root).path}"
                         }
                         val title = cleanTitle(f.nameWithoutExtension)
-                        val folder = if (f.parentFile == root) {
+                        val relParts = rel.split('/')
+                        val folder = if (relParts.size >= 3 && relParts[0] == SERIES_DIR) {
+                            relParts[1]
+                        } else if (f.parentFile == root) {
                             if (kind == MediaKind.VIDEO && rootPath == YOUTUBE_ROOT_PATH) {
                                 classifyVideoTitle(title)
                             } else {
@@ -705,11 +712,18 @@ object VideoStore {
             compareByDescending<VideoItem> { it.isInProgress }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
         )
-        val sortedOther = otherFolders.sortedWith(
+        val sortedOther = otherFolders.filter { !it.isSeries }.sortedWith(
             compareByDescending<VideoItem> { it.isInProgress }
                 .thenByDescending { it.lastModified }
         )
-        return (sortedSame + sortedOther).take(limit)
+        if (currentRelativePath.startsWith("$SERIES_DIR/")) {
+            // Series: the next episode first, then the rest of the show from the start.
+            val current = File(currentRelativePath).nameWithoutExtension
+            val episodes = sameFolder.sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
+            val (after, before) = episodes.partition { NaturalOrder.compare(it.file.nameWithoutExtension, current) > 0 }
+            return (after + before + sortedOther).take(limit)
+        }
+        return (sortedSame.filter { !it.isSeries } + sortedOther).take(limit)
     }
 
     fun extractDurationMs(mediaFile: File): Long {
@@ -763,5 +777,23 @@ object VideoStore {
         } else {
             "${mb.roundToInt()} MB"
         }
+    }
+}
+
+/** "Folge 2" before "Folge 10": digit runs compare as numbers. */
+internal object NaturalOrder : Comparator<String> {
+    private val chunk = Regex("\\d+|\\D+")
+    override fun compare(a: String, b: String): Int {
+        val x = chunk.findAll(a.lowercase()).map { it.value }.toList()
+        val y = chunk.findAll(b.lowercase()).map { it.value }.toList()
+        for (i in 0 until minOf(x.size, y.size)) {
+            val p = x[i]; val q = y[i]
+            val c = if (p[0].isDigit() && q[0].isDigit()) {
+                val n = p.trimStart('0').length.compareTo(q.trimStart('0').length)
+                if (n != 0) n else p.trimStart('0').compareTo(q.trimStart('0'))
+            } else p.compareTo(q)
+            if (c != 0) return c
+        }
+        return x.size.compareTo(y.size)
     }
 }

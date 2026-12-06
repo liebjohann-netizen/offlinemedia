@@ -1237,6 +1237,9 @@ private fun MediaListPane(
         }
         if (selectedFolder == WATCHED_FILTER_SENTINEL || selectedFolder == IN_PROGRESS_FILTER_SENTINEL) {
             searched
+        } else if (selectedFolder != null && searched.isNotEmpty() && searched.all { it.isSeries }) {
+            // A show: episode order (S01E01, S01E02 …), whatever the sort mode
+            searched.sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
         } else {
             when (sortMode) {
                 SortMode.RESUME_FIRST, SortMode.CATEGORIES -> searched.sortedWith(
@@ -1373,7 +1376,23 @@ private fun MediaListPane(
             items.isNotEmpty()
 
         if (showCategoryCubes) {
-            val cubes = remember(unwatched, inProgress, watched, folderCounts) {
+            val seriesFolders = remember(unwatched) { unwatched.filter { it.isSeries }.map { it.folder }.toSet() }
+            val seriesCubes = remember(unwatched, seriesFolders) {
+                seriesFolders.sortedWith(String.CASE_INSENSITIVE_ORDER).map { show ->
+                    val eps = unwatched.filter { it.folder == show && it.isSeries }
+                        .sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
+                    val next = eps.firstOrNull { it.isInProgress } ?: eps.first()
+                    CategoryCubeData(
+                        id = show,
+                        title = show,
+                        count = eps.size,
+                        subtitle = "Weiter: ${next.title.substringBefore(" - ")}",
+                        coverThumb = (eps.firstOrNull { it.thumbnailFile != null } ?: next).thumbnailFile,
+                        isWatchedBucket = false,
+                    )
+                }
+            }
+            val cubes = remember(unwatched, inProgress, watched, folderCounts, seriesFolders) {
                 buildList {
                     // 1. Always first: Recently watched / in progress
                     if (inProgress.isNotEmpty()) {
@@ -1388,8 +1407,9 @@ private fun MediaListPane(
                             )
                         )
                     }
-                    // 2. Categories ordered by highest video count descending
+                    // 2. Categories ordered by highest video count descending (shows get their own section)
                     for ((folder, count) in folderCounts) {
+                        if (folder in seriesFolders) continue
                         val folderItems = unwatched.filter { it.folder == folder }
                         val coverItem = folderItems.firstOrNull { it.thumbnailFile != null } ?: folderItems.firstOrNull()
                         val inProgressCount = folderItems.count { it.isInProgress }
@@ -1435,13 +1455,37 @@ private fun MediaListPane(
                             label = randomLabel,
                             count = unwatched.size,
                             onClick = {
-                                val pool = unwatched.filter { !it.isInProgress }.ifEmpty { unwatched }
+                                val films = unwatched.filter { !it.isSeries }.ifEmpty { unwatched }
+                                val pool = films.filter { !it.isInProgress }.ifEmpty { films }
                                 onOpenItem(pool.random())
                             }
                         )
                     }
                 }
-                gridItems(cubes, key = { it.id }) { cube ->
+                gridItems(cubes.filter { !it.isWatchedBucket }, key = { it.id }) { cube ->
+                    CategoryCubeCard(
+                        cube = cube,
+                        onClick = { onSelectFolder(cube.id) }
+                    )
+                }
+                if (seriesCubes.isNotEmpty()) {
+                    item(span = { GridItemSpan(2) }, key = "__series_header__") {
+                        Text(
+                            text = "Serien",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp)
+                        )
+                    }
+                    gridItems(seriesCubes, key = { "series:" + it.id }) { cube ->
+                        CategoryCubeCard(
+                            cube = cube,
+                            onClick = { onSelectFolder(cube.id) }
+                        )
+                    }
+                }
+                gridItems(cubes.filter { it.isWatchedBucket }, key = { it.id }) { cube ->
                     CategoryCubeCard(
                         cube = cube,
                         onClick = { onSelectFolder(cube.id) }
@@ -1476,7 +1520,7 @@ private fun MediaListPane(
             }
         } else {
             val isAudioPane = watchedLabel == "Gehört"
-            val showRandomInList = !viewingWatched && displayed.size > 1 && selectedFolder != IN_PROGRESS_FILTER_SENTINEL
+            val showRandomInList = !viewingWatched && displayed.count { !it.isSeries } > 1 && selectedFolder != IN_PROGRESS_FILTER_SENTINEL
             val randomLabel = when {
                 selectedFolder != null -> "Zufällig aus $selectedFolder"
                 isAudioPane -> "Zufällige Folge abspielen"
@@ -1493,7 +1537,8 @@ private fun MediaListPane(
                             label = randomLabel,
                             count = displayed.size,
                             onClick = {
-                                val pool = displayed.filter { !it.isInProgress }.ifEmpty { displayed }
+                                val films = displayed.filter { !it.isSeries }
+                                val pool = films.filter { !it.isInProgress }.ifEmpty { films }
                                 onOpenItem(pool.random())
                             }
                         )
@@ -2244,22 +2289,6 @@ private fun BookDetailView(
 }
 
 /** "Band 2" < "Band 10": compares digit runs numerically, everything else case-insensitively. */
-private object NaturalOrder : Comparator<String> {
-    private val chunk = Regex("\\d+|\\D+")
-    override fun compare(a: String, b: String): Int {
-        val x = chunk.findAll(a.lowercase()).map { it.value }.toList()
-        val y = chunk.findAll(b.lowercase()).map { it.value }.toList()
-        for (i in 0 until minOf(x.size, y.size)) {
-            val p = x[i]; val q = y[i]
-            val c = if (p[0].isDigit() && q[0].isDigit()) {
-                val n = p.trimStart('0').length.compareTo(q.trimStart('0').length)
-                if (n != 0) n else p.trimStart('0').compareTo(q.trimStart('0'))
-            } else p.compareTo(q)
-            if (c != 0) return c
-        }
-        return x.size.compareTo(y.size)
-    }
-}
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
