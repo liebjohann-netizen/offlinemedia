@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,11 +40,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +56,9 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -86,6 +90,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,16 +108,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private enum class MainTab(val label: String) {
+    VIDEOS("Videos"),
+    AUDIO("Audio"),
+    BOOKS("Bücher"),
+}
+
 private enum class SortMode(val label: String) {
     RESUME_FIRST("Weiterschauen"),
     NEWEST("Neueste"),
     TITLE("A–Z"),
 }
 
+private enum class BookFilter { ALL, RECENT, READ }
+
 private const val WATCHED_FILTER_SENTINEL = "__WATCHED__"
 
 private val BgDark = Color(0xFF0F0F0F)
 private val CardDark = Color(0xFF1A1A1E)
+private val BarDark = Color(0xFF151519)
 private val AccentRed = Color(0xFFFF3B3B)
 private val AccentGreen = Color(0xFF34D399)
 private val TextPrimary = Color(0xFFF4F4F5)
@@ -173,9 +187,15 @@ private fun OfflineMediaApp(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var activeTab by remember { mutableStateOf(MainTab.VIDEOS) }
     var hasPermission by remember { mutableStateOf(checkStoragePermission()) }
-    var allItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var allMedia by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var allBooks by remember { mutableStateOf<List<BookItem>>(emptyList()) }
+
+    var selectedVideoFolder by remember { mutableStateOf<String?>(null) }
+    var selectedAudioFolder by remember { mutableStateOf<String?>(null) }
+    var bookFilter by remember { mutableStateOf(BookFilter.ALL) }
+
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(SortMode.RESUME_FIRST) }
@@ -195,7 +215,6 @@ private fun OfflineMediaApp(
         refreshTrigger++
     }
 
-    // Bind lightweight MediaController for Mini Now-Playing bar
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
@@ -237,7 +256,6 @@ private fun OfflineMediaApp(
         }
     }
 
-    // Reload + run 2-day cleanup on every ON_RESUME
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -250,25 +268,26 @@ private fun OfflineMediaApp(
 
     LaunchedEffect(refreshTrigger, hasPermission) {
         if (!hasPermission) {
-            allItems = emptyList()
+            allMedia = emptyList()
+            allBooks = emptyList()
             return@LaunchedEffect
         }
-        val (deletedExpired, scanned) = withContext(Dispatchers.IO) {
+        val (deletedExpired, scannedMedia, scannedBooks) = withContext(Dispatchers.IO) {
             val cleaned = VideoStore.cleanupExpiredWatched(context)
-            val list = VideoStore.scanVideos(context)
-            cleaned to list
+            val mediaList = VideoStore.scanVideos(context)
+            val bookList = BookStore.scanBooks(context)
+            Triple(cleaned, mediaList, bookList)
         }
-        allItems = scanned
+        allMedia = scannedMedia
+        allBooks = scannedBooks
+
         if (deletedExpired > 0) {
             scope.launch {
-                snackbarHostState.showSnackbar(
-                    "$deletedExpired geschaute Dateien nach Ablauf automatisch gelöscht"
-                )
+                snackbarHostState.showSnackbar("$deletedExpired abgelaufene Dateien automatisch gelöscht")
             }
         }
 
-        // Lazily populate missing durations in background
-        val missingDur = scanned.filter { it.durationMs <= 0L }
+        val missingDur = scannedMedia.filter { it.durationMs <= 0L }
         if (missingDur.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 var updatedAny = false
@@ -282,78 +301,95 @@ private fun OfflineMediaApp(
                 if (updatedAny) {
                     val refreshed = VideoStore.scanVideos(context)
                     withContext(Dispatchers.Main) {
-                        allItems = refreshed
+                        allMedia = refreshed
                     }
                 }
             }
         }
     }
 
-    val unwatchedItems = remember(allItems) { allItems.filter { !it.isWatched } }
-    val watchedItems = remember(allItems) { allItems.filter { it.isWatched }.sortedByDescending { it.watchedAt } }
-
-    val folderCounts = remember(unwatchedItems) {
-        unwatchedItems.groupingBy { it.folder }.eachCount().toSortedMap(String.CASE_INSENSITIVE_ORDER)
-    }
-
-    LaunchedEffect(folderCounts, watchedItems.size) {
-        if (selectedFolder == WATCHED_FILTER_SENTINEL && watchedItems.isEmpty()) {
-            selectedFolder = null
-        } else if (selectedFolder != null && selectedFolder != WATCHED_FILTER_SENTINEL && selectedFolder !in folderCounts) {
-            selectedFolder = null
-        }
-    }
-
-    val viewingWatched = selectedFolder == WATCHED_FILTER_SENTINEL
-
-    val displayedItems = remember(unwatchedItems, watchedItems, selectedFolder, searchQuery, sortMode) {
-        val pool = if (selectedFolder == WATCHED_FILTER_SENTINEL) {
-            watchedItems
-        } else {
-            unwatchedItems.filter { selectedFolder == null || it.folder == selectedFolder }
-        }
-        val searched = pool.filter { item ->
-            searchQuery.isBlank() ||
-                item.title.contains(searchQuery, ignoreCase = true) ||
-                item.folder.contains(searchQuery, ignoreCase = true)
-        }
-        if (selectedFolder == WATCHED_FILTER_SENTINEL) {
-            searched
-        } else {
-            when (sortMode) {
-                SortMode.RESUME_FIRST -> searched.sortedWith(
-                    compareByDescending<VideoItem> { it.isInProgress }
-                        .thenByDescending { if (it.isInProgress) it.lastWatchedAt else 0L }
-                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
-                )
-                SortMode.NEWEST -> searched.sortedByDescending { it.lastModified }
-                SortMode.TITLE -> searched.sortedBy { it.title.lowercase() }
-            }
-        }
-    }
+    val videoCount = remember(allMedia) { allMedia.count { it.kind == MediaKind.VIDEO && !it.isWatched } }
+    val audioCount = remember(allMedia) { allMedia.count { it.kind == MediaKind.AUDIO && !it.isWatched } }
 
     Scaffold(
         containerColor = BgDark,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            val active = nowPlayingMeta
-            if (active != null) {
-                MiniNowPlayingBar(
-                    meta = active,
-                    isPlaying = isBgPlaying,
-                    onOpen = onReopenActivePlayer,
-                    onTogglePlay = {
-                        val mc = mediaController ?: return@MiniNowPlayingBar
-                        if (mc.isPlaying) mc.pause() else mc.play()
-                    },
-                    onClose = {
-                        mediaController?.stop()
-                        mediaController?.clearMediaItems()
-                        PlaybackService.currentMeta = null
-                        nowPlayingMeta = null
-                        isBgPlaying = false
-                    }
-                )
+            Column {
+                val active = nowPlayingMeta
+                if (active != null) {
+                    MiniNowPlayingBar(
+                        meta = active,
+                        isPlaying = isBgPlaying,
+                        onOpen = onReopenActivePlayer,
+                        onTogglePlay = {
+                            val mc = mediaController ?: return@MiniNowPlayingBar
+                            if (mc.isPlaying) mc.pause() else mc.play()
+                        },
+                        onClose = {
+                            mediaController?.stop()
+                            mediaController?.clearMediaItems()
+                            PlaybackService.currentMeta = null
+                            nowPlayingMeta = null
+                            isBgPlaying = false
+                        }
+                    )
+                }
+
+                NavigationBar(
+                    containerColor = BarDark,
+                    contentColor = TextPrimary
+                ) {
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.VIDEOS,
+                        onClick = { activeTab = MainTab.VIDEOS },
+                        icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "Videos") },
+                        label = { Text("Videos ($videoCount)", fontSize = 11.sp) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color.White,
+                            selectedTextColor = Color.White,
+                            indicatorColor = AccentRed.copy(alpha = 0.25f),
+                            unselectedIconColor = TextSecondary,
+                            unselectedTextColor = TextSecondary
+                        )
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.AUDIO,
+                        onClick = { activeTab = MainTab.AUDIO },
+                        icon = { Icon(Icons.Default.Headphones, contentDescription = "Audio") },
+                        label = {
+                            Text(
+                                if (audioCount > 0) "Audio ($audioCount)" else "Audio",
+                                fontSize = 11.sp
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color.White,
+                            selectedTextColor = Color.White,
+                            indicatorColor = AccentRed.copy(alpha = 0.25f),
+                            unselectedIconColor = TextSecondary,
+                            unselectedTextColor = TextSecondary
+                        )
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == MainTab.BOOKS,
+                        onClick = { activeTab = MainTab.BOOKS },
+                        icon = { Icon(Icons.Default.MenuBook, contentDescription = "Bücher") },
+                        label = {
+                            Text(
+                                if (allBooks.isNotEmpty()) "Bücher (${allBooks.size})" else "Bücher",
+                                fontSize = 11.sp
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color.White,
+                            selectedTextColor = Color.White,
+                            indicatorColor = AccentRed.copy(alpha = 0.25f),
+                            unselectedIconColor = TextSecondary,
+                            unselectedTextColor = TextSecondary
+                        )
+                    )
+                }
             }
         },
         topBar = {
@@ -364,10 +400,15 @@ private fun OfflineMediaApp(
                 ),
                 title = {
                     if (searchOpen) {
+                        val hint = when (activeTab) {
+                            MainTab.VIDEOS -> "Videos suchen…"
+                            MainTab.AUDIO -> "Podcasts & Hörspiele suchen…"
+                            MainTab.BOOKS -> "Titel oder Autor suchen…"
+                        }
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Suchen…", color = TextSecondary, fontSize = 14.sp) },
+                            placeholder = { Text(hint, color = TextSecondary, fontSize = 14.sp) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = AccentRed,
@@ -418,15 +459,17 @@ private fun OfflineMediaApp(
                             tint = TextPrimary
                         )
                     }
-                    IconButton(onClick = {
-                        val modes = SortMode.entries
-                        sortMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
-                    }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = "Sortieren",
-                            tint = TextPrimary
-                        )
+                    if (activeTab != MainTab.BOOKS) {
+                        IconButton(onClick = {
+                            val modes = SortMode.entries
+                            sortMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
+                        }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "Sortieren",
+                                tint = TextPrimary
+                            )
+                        }
                     }
                     IconButton(onClick = { reload() }) {
                         Icon(
@@ -454,191 +497,69 @@ private fun OfflineMediaApp(
                 onGrant = onRequestStoragePermission
             )
         } else {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                // Category chips row
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        CategoryChip(
-                            label = "Alle (${unwatchedItems.size})",
-                            selected = selectedFolder == null,
-                            onClick = { selectedFolder = null }
-                        )
-                    }
-                    items(folderCounts.entries.toList()) { (folder, count) ->
-                        CategoryChip(
-                            label = "$folder ($count)",
-                            selected = selectedFolder == folder,
-                            onClick = {
-                                selectedFolder = if (selectedFolder == folder) null else folder
+                when (activeTab) {
+                    MainTab.VIDEOS -> MediaListPane(
+                        items = allMedia.filter { it.kind == MediaKind.VIDEO },
+                        selectedFolder = selectedVideoFolder,
+                        onSelectFolder = { selectedVideoFolder = it },
+                        searchQuery = searchQuery,
+                        sortMode = sortMode,
+                        deleteDelayDays = deleteDelayDays,
+                        watchedLabel = "Geschaut",
+                        emptyMessage = "Noch keine Videos in Movies/YouTube",
+                        onOpenItem = onOpenVideo,
+                        onReload = { reload() },
+                        snackbarHostState = snackbarHostState
+                    )
+
+                    MainTab.AUDIO -> MediaListPane(
+                        items = allMedia.filter { it.kind == MediaKind.AUDIO },
+                        selectedFolder = selectedAudioFolder,
+                        onSelectFolder = { selectedAudioFolder = it },
+                        searchQuery = searchQuery,
+                        sortMode = sortMode,
+                        deleteDelayDays = deleteDelayDays,
+                        watchedLabel = "Gehört",
+                        emptyMessage = "Noch keine Podcasts oder Hörspiele geladen.\n\nLege am Laptop einfach Audio-Dateien in ~/Medien/Podcasts oder ~/Medien/Hoerbuecher — sie landen über Syncthing automatisch hier!",
+                        onOpenItem = onOpenVideo,
+                        onReload = { reload() },
+                        snackbarHostState = snackbarHostState
+                    )
+
+                    MainTab.BOOKS -> BooksPane(
+                        books = allBooks,
+                        filter = bookFilter,
+                        onSelectFilter = { bookFilter = it },
+                        searchQuery = searchQuery,
+                        onOpenBook = { book ->
+                            BookStore.openBookInReader(context, book)
+                            reload()
+                        },
+                        onToggleRead = { book ->
+                            val nowRead = BookStore.toggleRead(context, book.relativePath)
+                            reload()
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(
+                                    if (nowRead) "„${book.title}“ als gelesen markiert"
+                                    else "„${book.title}“ wieder ungelesen"
+                                )
                             }
-                        )
-                    }
-                    if (watchedItems.isNotEmpty()) {
-                        item {
-                            FilterChip(
-                                selected = viewingWatched,
-                                onClick = {
-                                    selectedFolder = if (viewingWatched) null else WATCHED_FILTER_SENTINEL
-                                },
-                                label = {
-                                    Text(
-                                        text = "✓ Geschaut (${watchedItems.size})",
-                                        fontSize = 13.sp,
-                                        fontWeight = if (viewingWatched) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = Color(0xFF192922),
-                                    labelColor = AccentGreen,
-                                    selectedContainerColor = AccentGreen,
-                                    selectedLabelColor = Color.Black
-                                ),
-                                border = null,
-                                shape = RoundedCornerShape(10.dp)
-                            )
                         }
-                    }
-                }
-
-                // Status bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (viewingWatched) "Tippe ✓ zum Wiederherstellen" else "Sortierung: ${sortMode.label}",
-                        color = TextSecondary,
-                        fontSize = 12.sp
                     )
-                    val cleanupLabel = when (deleteDelayDays) {
-                        0 -> "Auto-Löschen: Sofort"
-                        -1 -> "Auto-Löschen: AUS"
-                        else -> "Auto-Löschen: nach ${deleteDelayDays} Tagen"
-                    }
-                    Text(
-                        text = cleanupLabel,
-                        color = if (deleteDelayDays >= 0) AccentGreen else TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                // Optional quick-purge bar inside Geschaut tab
-                if (viewingWatched && watchedItems.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    val count = VideoStore.deleteAllWatchedNow(context)
-                                    withContext(Dispatchers.Main) {
-                                        reload()
-                                        snackbarHostState.showSnackbar("$count geschaute Dateien gelöscht")
-                                    }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteSweep,
-                                contentDescription = null,
-                                tint = AccentRed,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Alle geschauten jetzt löschen", color = AccentRed, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                if (displayedItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = TextSecondary,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = if (allItems.isEmpty()) "Noch keine Medien gefunden" else "Alles geschaut!",
-                                color = TextSecondary,
-                                fontSize = 15.sp
-                            )
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        items(displayedItems, key = { it.relativePath }) { item ->
-                            MediaCard(
-                                item = item,
-                                watchedNote = if (item.isWatched) {
-                                    VideoStore.remainingDeleteText(context, item.watchedAt)
-                                } else {
-                                    null
-                                },
-                                onClick = { onOpenVideo(item) },
-                                onToggleWatched = {
-                                    if (item.isWatched) {
-                                        VideoStore.unmarkWatched(context, item.relativePath)
-                                        reload()
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar("„${item.title}“ wiederhergestellt")
-                                        }
-                                    } else {
-                                        val deletedNow = VideoStore.markWatched(context, item.file, item.relativePath)
-                                        reload()
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            if (deletedNow) {
-                                                snackbarHostState.showSnackbar("„${item.title}“ gelöscht")
-                                            } else {
-                                                val suffix = if (deleteDelayDays > 0) " (Löschung in $deleteDelayDays Tagen)" else ""
-                                                val res = snackbarHostState.showSnackbar(
-                                                    message = "Als geschaut markiert$suffix",
-                                                    actionLabel = "Rückgängig",
-                                                    duration = SnackbarDuration.Short
-                                                )
-                                                if (res == SnackbarResult.ActionPerformed) {
-                                                    VideoStore.unmarkWatched(context, item.relativePath)
-                                                    reload()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    }
                 }
             }
         }
     }
 
     if (showSettings) {
-        val totalBytes = remember(allItems) { allItems.sumOf { it.sizeBytes } }
+        val mediaBytes = remember(allMedia) { allMedia.sumOf { it.sizeBytes } }
+        val bookBytes = remember(allBooks) { allBooks.sumOf { it.sizeBytes } }
         AlertDialog(
             onDismissRequest = { showSettings = false },
             containerColor = Color(0xFF1F1F23),
@@ -649,7 +570,7 @@ private fun OfflineMediaApp(
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Geschaute Dateien löschen:",
+                            text = "Geschaute Videos & Audio löschen:",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
@@ -667,7 +588,7 @@ private fun OfflineMediaApp(
                             }
                         }
                         Text(
-                            text = "Mit „2 Tage“ kannst du versehentlich abgehakte Videos jederzeit unter „✓ Geschaut“ zurückholen.",
+                            text = "Bücher werden nie automatisch gelöscht.",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -703,13 +624,13 @@ private fun OfflineMediaApp(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            "Offline-Speicher: ${allItems.size} Dateien (${VideoStore.formatSize(totalBytes)})",
+                            "Offline: ${allMedia.size} Videos/Audio (${VideoStore.formatSize(mediaBytes)}) • ${allBooks.size} Bücher (${VideoStore.formatSize(bookBytes)})",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "• Videos: Movies/YouTube\n• Audio: Music/Podcasts & Music/Hoerbuecher\n• Hintergrund-Audio & Pop-up (PiP) sind aktiv",
+                            "• Videos: Movies/YouTube\n• Audio: Music/Podcasts & Music/Hoerbuecher\n• Bücher: Documents/Buecher (öffnet im Reader)",
                             color = TextSecondary,
                             fontSize = 11.sp,
                             lineHeight = 16.sp
@@ -730,6 +651,465 @@ private fun OfflineMediaApp(
 }
 
 @Composable
+private fun MediaListPane(
+    items: List<VideoItem>,
+    selectedFolder: String?,
+    onSelectFolder: (String?) -> Unit,
+    searchQuery: String,
+    sortMode: SortMode,
+    deleteDelayDays: Int,
+    watchedLabel: String,
+    emptyMessage: String,
+    onOpenItem: (VideoItem) -> Unit,
+    onReload: () -> Unit,
+    snackbarHostState: SnackbarHostState,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val unwatched = remember(items) { items.filter { !it.isWatched } }
+    val watched = remember(items) { items.filter { it.isWatched }.sortedByDescending { it.watchedAt } }
+    val folderCounts = remember(unwatched) {
+        unwatched.groupingBy { it.folder }.eachCount().toSortedMap(String.CASE_INSENSITIVE_ORDER)
+    }
+
+    LaunchedEffect(folderCounts, watched.size) {
+        if (selectedFolder == WATCHED_FILTER_SENTINEL && watched.isEmpty()) {
+            onSelectFolder(null)
+        } else if (selectedFolder != null && selectedFolder != WATCHED_FILTER_SENTINEL && selectedFolder !in folderCounts) {
+            onSelectFolder(null)
+        }
+    }
+
+    val viewingWatched = selectedFolder == WATCHED_FILTER_SENTINEL
+
+    val displayed = remember(unwatched, watched, selectedFolder, searchQuery, sortMode) {
+        val pool = if (selectedFolder == WATCHED_FILTER_SENTINEL) {
+            watched
+        } else {
+            unwatched.filter { selectedFolder == null || it.folder == selectedFolder }
+        }
+        val searched = pool.filter { item ->
+            searchQuery.isBlank() ||
+                item.title.contains(searchQuery, ignoreCase = true) ||
+                item.folder.contains(searchQuery, ignoreCase = true)
+        }
+        if (selectedFolder == WATCHED_FILTER_SENTINEL) {
+            searched
+        } else {
+            when (sortMode) {
+                SortMode.RESUME_FIRST -> searched.sortedWith(
+                    compareByDescending<VideoItem> { it.isInProgress }
+                        .thenByDescending { if (it.isInProgress) it.lastWatchedAt else 0L }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                )
+                SortMode.NEWEST -> searched.sortedByDescending { it.lastModified }
+                SortMode.TITLE -> searched.sortedBy { it.title.lowercase() }
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (items.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    CategoryChip(
+                        label = "Alle (${unwatched.size})",
+                        selected = selectedFolder == null,
+                        onClick = { onSelectFolder(null) }
+                    )
+                }
+                items(folderCounts.entries.toList()) { (folder, count) ->
+                    CategoryChip(
+                        label = "$folder ($count)",
+                        selected = selectedFolder == folder,
+                        onClick = { onSelectFolder(if (selectedFolder == folder) null else folder) }
+                    )
+                }
+                if (watched.isNotEmpty()) {
+                    item {
+                        FilterChip(
+                            selected = viewingWatched,
+                            onClick = {
+                                onSelectFolder(if (viewingWatched) null else WATCHED_FILTER_SENTINEL)
+                            },
+                            label = {
+                                Text(
+                                    text = "✓ $watchedLabel (${watched.size})",
+                                    fontSize = 13.sp,
+                                    fontWeight = if (viewingWatched) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Color(0xFF192922),
+                                labelColor = AccentGreen,
+                                selectedContainerColor = AccentGreen,
+                                selectedLabelColor = Color.Black
+                            ),
+                            border = null,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (viewingWatched) "Tippe ✓ zum Wiederherstellen" else "Sortierung: ${sortMode.label}",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                val cleanupLabel = when (deleteDelayDays) {
+                    0 -> "Auto-Löschen: Sofort"
+                    -1 -> "Auto-Löschen: AUS"
+                    else -> "Auto-Löschen: nach $deleteDelayDays Tagen"
+                }
+                Text(
+                    text = cleanupLabel,
+                    color = if (deleteDelayDays >= 0) AccentGreen else TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            if (viewingWatched && watched.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val count = VideoStore.deleteAllWatchedNow(context)
+                                withContext(Dispatchers.Main) {
+                                    onReload()
+                                    snackbarHostState.showSnackbar("$count Dateien gelöscht")
+                                }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            tint = AccentRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Alle jetzt löschen", color = AccentRed, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        if (displayed.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (items.isEmpty()) emptyMessage else "Keine Treffer",
+                        color = TextSecondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 20.sp
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                items(displayed, key = { it.relativePath }) { item ->
+                    MediaCard(
+                        item = item,
+                        watchedNote = if (item.isWatched) {
+                            VideoStore.remainingDeleteText(context, item.watchedAt)
+                        } else {
+                            null
+                        },
+                        onClick = { onOpenItem(item) },
+                        onToggleWatched = {
+                            if (item.isWatched) {
+                                VideoStore.unmarkWatched(context, item.relativePath)
+                                onReload()
+                                scope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar("„${item.title}“ wiederhergestellt")
+                                }
+                            } else {
+                                val deletedNow = VideoStore.markWatched(context, item.file, item.relativePath)
+                                onReload()
+                                scope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    if (deletedNow) {
+                                        snackbarHostState.showSnackbar("„${item.title}“ gelöscht")
+                                    } else {
+                                        val suffix = if (deleteDelayDays > 0) " (Löschung in $deleteDelayDays Tagen)" else ""
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = "Als ${watchedLabel.lowercase()} markiert$suffix",
+                                            actionLabel = "Rückgängig",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            VideoStore.unmarkWatched(context, item.relativePath)
+                                            onReload()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BooksPane(
+    books: List<BookItem>,
+    filter: BookFilter,
+    onSelectFilter: (BookFilter) -> Unit,
+    searchQuery: String,
+    onOpenBook: (BookItem) -> Unit,
+    onToggleRead: (BookItem) -> Unit,
+) {
+    val recentCount = remember(books) { books.count { it.lastOpenedAt > 0L } }
+    val readCount = remember(books) { books.count { it.isRead } }
+
+    val displayed = remember(books, filter, searchQuery) {
+        val pool = when (filter) {
+            BookFilter.ALL -> books.filter { !it.isRead }
+            BookFilter.RECENT -> books.filter { it.lastOpenedAt > 0L }.sortedByDescending { it.lastOpenedAt }
+            BookFilter.READ -> books.filter { it.isRead }
+        }
+        val searched = pool.filter { b ->
+            searchQuery.isBlank() ||
+                b.title.contains(searchQuery, ignoreCase = true) ||
+                b.author.contains(searchQuery, ignoreCase = true)
+        }
+        if (filter == BookFilter.RECENT) {
+            searched
+        } else {
+            searched.sortedWith(
+                compareByDescending<BookItem> { it.lastOpenedAt > 0L }
+                    .thenByDescending { it.lastOpenedAt }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+            )
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                CategoryChip(
+                    label = "Alle (${books.size - readCount})",
+                    selected = filter == BookFilter.ALL,
+                    onClick = { onSelectFilter(BookFilter.ALL) }
+                )
+            }
+            if (recentCount > 0) {
+                item {
+                    CategoryChip(
+                        label = "Zuletzt ($recentCount)",
+                        selected = filter == BookFilter.RECENT,
+                        onClick = { onSelectFilter(BookFilter.RECENT) }
+                    )
+                }
+            }
+            if (readCount > 0) {
+                item {
+                    FilterChip(
+                        selected = filter == BookFilter.READ,
+                        onClick = { onSelectFilter(if (filter == BookFilter.READ) BookFilter.ALL else BookFilter.READ) },
+                        label = { Text("✓ Gelesen ($readCount)", fontSize = 13.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = Color(0xFF192922),
+                            labelColor = AccentGreen,
+                            selectedContainerColor = AccentGreen,
+                            selectedLabelColor = Color.Black
+                        ),
+                        border = null,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "${displayed.size} Bücher • Tippen öffnet im Reader",
+                color = TextSecondary,
+                fontSize = 12.sp
+            )
+            Text(
+                text = "Bleiben gespeichert",
+                color = AccentGreen,
+                fontSize = 12.sp
+            )
+        }
+
+        if (displayed.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.MenuBook,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (books.isEmpty()) "Noch keine Bücher in Documents/Buecher" else "Keine Treffer",
+                        color = TextSecondary,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(displayed, key = { it.relativePath }) { book ->
+                    BookCard(
+                        book = book,
+                        onClick = { onOpenBook(book) },
+                        onToggleRead = { onToggleRead(book) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookCard(
+    book: BookItem,
+    onClick: () -> Unit,
+    onToggleRead: () -> Unit,
+) {
+    val context = LocalContext.current
+    var coverFile by remember(book.file.absolutePath) { mutableStateOf<File?>(null) }
+
+    LaunchedEffect(book.file.absolutePath) {
+        coverFile = withContext(Dispatchers.IO) {
+            BookStore.getOrExtractEpubCover(context, book.file)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardDark)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 50.dp, height = 72.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color(0xFF262630)),
+            contentAlignment = Alignment.Center
+        ) {
+            val cover = coverFile
+            if (cover != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(cover)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = book.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.MenuBook,
+                    contentDescription = null,
+                    tint = Color(0xFF818CF8),
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = book.title,
+                color = TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 19.sp
+            )
+            if (book.author.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = book.author,
+                    color = Color(0xFFD4D4D8),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            val tag = if (book.lastOpenedAt > 0L && !book.isRead) " • Zuletzt gelesen" else ""
+            Text(
+                text = "${book.extension} • ${VideoStore.formatSize(book.sizeBytes)}$tag",
+                color = if (book.lastOpenedAt > 0L && !book.isRead) Color(0xFFFF8A8A) else TextSecondary,
+                fontSize = 11.sp
+            )
+        }
+
+        IconButton(onClick = onToggleRead, modifier = Modifier.size(40.dp)) {
+            Icon(
+                imageVector = if (book.isRead) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
+                contentDescription = "Als gelesen markieren",
+                tint = if (book.isRead) AccentGreen else TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun MiniNowPlayingBar(
     meta: ActiveMediaMeta,
     isPlaying: Boolean,
@@ -741,8 +1121,7 @@ private fun MiniNowPlayingBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF1E1E24))
-            .navigationBarsPadding()
+            .background(Color(0xFF1F1F26))
             .clickable(onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -755,13 +1134,13 @@ private fun MiniNowPlayingBar(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(width = 56.dp, height = 36.dp)
+                    .size(width = 54.dp, height = 34.dp)
                     .clip(RoundedCornerShape(6.dp))
             )
         } else {
             Box(
                 modifier = Modifier
-                    .size(width = 56.dp, height = 36.dp)
+                    .size(width = 54.dp, height = 34.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xFF2C2C34)),
                 contentAlignment = Alignment.Center
@@ -852,7 +1231,6 @@ private fun MediaCard(
             .background(CardDark)
             .clickable(onClick = onClick)
     ) {
-        // 16:9 Thumbnail
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -889,7 +1267,6 @@ private fun MediaCard(
                 }
             }
 
-            // Audio badge top-left for podcasts/audiobooks
             if (item.kind == MediaKind.AUDIO) {
                 Row(
                     modifier = Modifier
@@ -911,7 +1288,6 @@ private fun MediaCard(
                 }
             }
 
-            // Duration pill
             val durText = VideoStore.formatDuration(item.durationMs)
             if (durText.isNotEmpty()) {
                 Box(
@@ -931,7 +1307,6 @@ private fun MediaCard(
                 }
             }
 
-            // Progress bar
             if (item.progressFraction > 0.005f && !item.isWatched) {
                 Box(
                     modifier = Modifier
@@ -950,7 +1325,6 @@ private fun MediaCard(
             }
         }
 
-        // Title + Metadata + Watched Checkmark button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -992,7 +1366,7 @@ private fun MediaCard(
             ) {
                 Icon(
                     imageVector = if (item.isWatched) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
-                    contentDescription = if (item.isWatched) "Als ungesehen markieren" else "Als geschaut markieren",
+                    contentDescription = if (item.isWatched) "Wiederherstellen" else "Als geschaut markieren",
                     tint = if (item.isWatched) AccentGreen else TextSecondary,
                     modifier = Modifier.size(24.dp)
                 )
@@ -1074,7 +1448,7 @@ private fun PermissionPrompt(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "OfflineMedia braucht Zugriff auf alle Dateien, um deine Videos, Podcasts & Hörspiele abzuspielen und nach dem Schauen aufzuräumen.",
+                text = "OfflineMedia braucht Zugriff auf alle Dateien, um Videos, Podcasts, Hörspiele & Bücher offline anzuzeigen.",
                 color = TextSecondary,
                 fontSize = 14.sp
             )

@@ -4,7 +4,9 @@ Schlanker, 100 % werbefreier **Offline-Video- & Audio-Player für Android** (Kot
 
 ## Features
 
+- **3-Tab-Zentrale (Videos | Audio | Bücher):** Alle Offline-Medien sauber an einem Ort umschaltbar.
 - **Videos & Audio offline:** Spielt `.webm`, `.mp4`, `.mkv`, `.mov`, `.mp3`, `.m4a`, `.m4b`, `.opus`, `.ogg`, `.flac` direkt vom lokalen Speicher — kein laufender Server, kein Internet nötig.
+- **Bücher-Regal:** Zeigt `.epub` / `.pdf` / `.cbz` aus `Documents/Buecher` inkl. EPUB-Cover, Titel/Autor, Suche & ✓-Gelesen-Haken; ein Tipp öffnet das Buch direkt im installierten E-Book-Reader.
 - **Echte YouTube-Thumbnails & Cover:** Liest `<Dateiname>.jpg` (sowie `cover.jpg` / `folder.jpg` für Hörspiele & Podcasts) statt zufälliger Video-Standbilder und bereinigt Video-IDs aus dem Titel.
 - **Ordner als Kategorien:** Unterordner (z. B. `Dokus`, `Wissenschaft`, `South Park`, `Podcasts`, `Hörspiele`) erscheinen direkt oben als Filter-Chips.
 - **Position merken:** Speichert alle 2 Sekunden die genaue Abspielposition und sortiert angefangene Inhalte automatisch ganz nach oben (*Weiterschauen*).
