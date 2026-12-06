@@ -1,5 +1,19 @@
 package de.johann.offlinetube
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.Context
@@ -1565,24 +1579,23 @@ private fun PlayerScreen(
                     .coerceIn(0L, safeDuration)
                     .toFloat() / safeDuration.toFloat()
 
-                Slider(
-                    value = sliderVal,
-                    onValueChange = { fraction ->
+                if (isScrubbing) {
+                    ScrubPreview(filePath = meta?.filePath, positionMs = scrubPositionMs, fraction = sliderVal)
+                }
+
+                ThinSeekBar(
+                    fraction = sliderVal,
+                    scrubbing = isScrubbing,
+                    onScrub = { fraction ->
                         isScrubbing = true
                         scrubPositionMs = (fraction * safeDuration).toLong()
                         interactionNonce++
                     },
-                    onValueChangeFinished = {
+                    onScrubEnd = {
                         onSeekTo(scrubPositionMs)
                         isScrubbing = false
                         interactionNonce++
                     },
-                    colors = SliderDefaults.colors(
-                        thumbColor = MinimalColors.ProgressRed,
-                        activeTrackColor = MinimalColors.ProgressRed,
-                        inactiveTrackColor = Color(0x38FFFFFF)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -2124,6 +2137,99 @@ private fun SuggestionRowCard(
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+
+/** Slim YouTube-style seek bar: 3dp track, grows while dragging; tap or drag anywhere to scrub. */
+@Composable
+private fun ThinSeekBar(
+    fraction: Float,
+    scrubbing: Boolean,
+    onScrub: (Float) -> Unit,
+    onScrubEnd: () -> Unit,
+) {
+    val track by animateDpAsState(if (scrubbing) 5.dp else 3.dp, label = "track")
+    val thumb by animateDpAsState(if (scrubbing) 14.dp else 10.dp, label = "thumb")
+    val scrub by rememberUpdatedState(onScrub)
+    val end by rememberUpdatedState(onScrubEnd)
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    scrub((down.position.x / size.width).coerceIn(0f, 1f))
+                    horizontalDrag(down.id) { change ->
+                        change.consume()
+                        scrub((change.position.x / size.width).coerceIn(0f, 1f))
+                    }
+                    end()
+                }
+            }
+    ) {
+        val cy = size.height / 2
+        val h = track.toPx()
+        val r = CornerRadius(h / 2)
+        drawRoundRect(Color(0x38FFFFFF), Offset(0f, cy - h / 2), Size(size.width, h), r)
+        drawRoundRect(MinimalColors.ProgressRed, Offset(0f, cy - h / 2), Size(size.width * fraction, h), r)
+        drawCircle(MinimalColors.ProgressRed, thumb.toPx() / 2, Offset(size.width * fraction, cy))
+    }
+}
+
+/** Frame preview above the seek bar while scrubbing (nearest keyframe, ~1 s steps). */
+@Composable
+private fun ScrubPreview(filePath: String?, positionMs: Long, fraction: Float) {
+    var retriever by remember { mutableStateOf<MediaMetadataRetriever?>(null) }
+    var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+    val lock = remember { Mutex() }
+    LaunchedEffect(filePath) {
+        if (filePath == null) return@LaunchedEffect
+        val r = withContext(Dispatchers.IO) {
+            runCatching { MediaMetadataRetriever().apply { setDataSource(filePath) } }.getOrNull()
+        } ?: return@LaunchedEffect
+        retriever = r
+        try {
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { lock.withLock { r.release() } }
+        }
+    }
+    val second = positionMs / 1000
+    LaunchedEffect(retriever, second) {
+        val r = retriever ?: return@LaunchedEffect
+        delay(40) // skip frames while the finger moves fast
+        val bmp = withContext(Dispatchers.IO) {
+            lock.withLock {
+                runCatching {
+                    r.getScaledFrameAtTime(second * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                }.getOrNull()
+            }
+        }
+        if (bmp != null) frame = bmp.asImageBitmap()
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        val w = 168.dp
+        val x = (maxWidth * fraction - w / 2).coerceIn(0.dp, (maxWidth - w).coerceAtLeast(0.dp))
+        Column(Modifier.offset(x = x).width(w), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(94.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black)
+                    .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(6.dp))
+            ) {
+                frame?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            }
+            Text(
+                VideoStore.formatDuration(positionMs).ifEmpty { "0:00" },
+                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
     }

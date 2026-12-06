@@ -170,6 +170,15 @@ object BookStore {
 
     fun openBookInReader(context: Context, book: BookItem) {
         markOpened(context, book.relativePath)
+        if (book.extension.equals("epub", ignoreCase = true)) {
+            context.startActivity(Intent(context, ReaderActivity::class.java).apply {
+                putExtra(ReaderActivity.EXTRA_PATH, book.file.absolutePath)
+                putExtra(ReaderActivity.EXTRA_KEY, book.relativePath)
+                putExtra(ReaderActivity.EXTRA_TITLE, book.title)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            return
+        }
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
