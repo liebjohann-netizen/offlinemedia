@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,14 +38,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -132,13 +134,13 @@ private const val BOOK_RECENT_SENTINEL = "__BOOK_RECENT__"
 private const val BOOK_READ_SENTINEL = "__BOOK_READ__"
 private const val WATCHED_FILTER_SENTINEL = "__WATCHED__"
 
-private val BgDark = Color(0xFF0F0F0F)
-private val CardDark = Color(0xFF1A1A1E)
-private val BarDark = Color(0xFF151519)
-private val AccentRed = Color(0xFFFF3B3B)
-private val AccentGreen = Color(0xFF34D399)
-private val TextPrimary = Color(0xFFF4F4F5)
-private val TextSecondary = Color(0xFFA1A1AA)
+private val BgDark = MinimalColors.Bg
+private val CardDark = MinimalColors.Surface
+private val BarDark = MinimalColors.Bar
+private val AccentPrimary = MinimalColors.PillActiveBg
+private val AccentSubtle = MinimalColors.TextSecondary
+private val TextPrimary = MinimalColors.TextPrimary
+private val TextSecondary = MinimalColors.TextSecondary
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -146,7 +148,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = AccentRed,
+                    primary = AccentPrimary,
+                    onPrimary = MinimalColors.PillActiveFg,
                     background = BgDark,
                     surface = CardDark,
                     onBackground = TextPrimary,
@@ -430,9 +433,9 @@ private fun OfflineMediaApp(
                         icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "Videos") },
                         label = { Text("Videos ($videoCount)", fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = Color.White,
-                            indicatorColor = AccentRed.copy(alpha = 0.25f),
+                            selectedIconColor = TextPrimary,
+                            selectedTextColor = TextPrimary,
+                            indicatorColor = MinimalColors.SubtleHighlight,
                             unselectedIconColor = TextSecondary,
                             unselectedTextColor = TextSecondary
                         )
@@ -448,9 +451,9 @@ private fun OfflineMediaApp(
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = Color.White,
-                            indicatorColor = AccentRed.copy(alpha = 0.25f),
+                            selectedIconColor = TextPrimary,
+                            selectedTextColor = TextPrimary,
+                            indicatorColor = MinimalColors.SubtleHighlight,
                             unselectedIconColor = TextSecondary,
                             unselectedTextColor = TextSecondary
                         )
@@ -458,7 +461,7 @@ private fun OfflineMediaApp(
                     NavigationBarItem(
                         selected = activeTab == MainTab.BOOKS,
                         onClick = { activeTab = MainTab.BOOKS },
-                        icon = { Icon(Icons.Default.MenuBook, contentDescription = "Bücher") },
+                        icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Bücher") },
                         label = {
                             Text(
                                 if (allBooks.isNotEmpty()) "Bücher (${allBooks.size})" else "Bücher",
@@ -466,9 +469,9 @@ private fun OfflineMediaApp(
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = Color.White,
-                            indicatorColor = AccentRed.copy(alpha = 0.25f),
+                            selectedIconColor = TextPrimary,
+                            selectedTextColor = TextPrimary,
+                            indicatorColor = MinimalColors.SubtleHighlight,
                             unselectedIconColor = TextSecondary,
                             unselectedTextColor = TextSecondary
                         )
@@ -495,37 +498,22 @@ private fun OfflineMediaApp(
                             placeholder = { Text(hint, color = TextSecondary, fontSize = 14.sp) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentRed,
-                                unfocusedBorderColor = Color(0xFF333338),
+                                focusedBorderColor = TextPrimary,
+                                unfocusedBorderColor = MinimalColors.Hairline,
                                 focusedTextColor = TextPrimary,
                                 unfocusedTextColor = TextPrimary,
-                                cursorColor = AccentRed
+                                cursorColor = TextPrimary
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(AccentRed),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "OfflineMedia",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 20.sp
-                            )
-                        }
+                        Text(
+                            text = "OfflineMedia",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 19.sp,
+                            letterSpacing = (-0.2).sp,
+                            color = TextPrimary
+                        )
                     }
                 },
                 actions = {
@@ -656,16 +644,16 @@ private fun OfflineMediaApp(
 
         AlertDialog(
             onDismissRequest = { showSettings = false },
-            containerColor = Color(0xFF1F1F23),
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFCCCCCC),
-            title = { Text("Einstellungen", fontWeight = FontWeight.Bold) },
+            containerColor = MinimalColors.SurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Einstellungen", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // 1. Direct link to ✓ Geschaut folder
+                    // 1. Direct link to Geschaut folder
                     OutlinedButton(
                         onClick = {
                             if (watchedVideoCount > 0 || watchedAudioCount == 0) {
@@ -678,30 +666,30 @@ private fun OfflineMediaApp(
                             showSettings = false
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.CheckCircle,
+                            imageVector = Icons.Default.Check,
                             contentDescription = null,
-                            tint = AccentGreen,
-                            modifier = Modifier.size(18.dp)
+                            tint = TextPrimary,
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (watchedTotal > 0) "✓ Geschaut-Ordner öffnen ($watchedTotal)" else "✓ Geschaut-Ordner (leer)",
-                            color = Color.White,
+                            text = if (watchedTotal > 0) "Geschaut-Ordner öffnen ($watchedTotal)" else "Geschaut-Ordner (leer)",
+                            color = TextPrimary,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
                     // 2. Delete delay after watched
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Lösch-Frist nach Geschaut:",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Lösch-Frist nach Geschaut",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -719,20 +707,20 @@ private fun OfflineMediaApp(
                             }
                         }
                         Text(
-                            text = "Geschaute Videos bleiben so lange in „✓ Geschaut“ abspielbar & wiederherstellbar. Bücher werden nie automatisch gelöscht.",
+                            text = "Geschaute Videos bleiben so lange in „Geschaut“ abspielbar & wiederherstellbar. Bücher werden nie automatisch gelöscht.",
                             color = TextSecondary,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
                         )
                     }
 
-                    // 3. Threshold for watched & Netflix-style end button
+                    // 3. Threshold for watched & end button
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Schwelle für „Geschaut“ & End-Button:",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Schwelle für „Geschaut“ & End-Button",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(90 to "90%", 95 to "95%", 100 to "Ende").forEach { (pct, label) ->
@@ -751,10 +739,10 @@ private fun OfflineMediaApp(
                     // 4. Individual Skip Times (Back & Forward)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Zurück-Skip (Button & Doppel-Tipp links):",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Zurück-Skip (Button & Doppel-Tipp links)",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             VideoStore.SKIP_OPTIONS.forEach { sec ->
@@ -772,10 +760,10 @@ private fun OfflineMediaApp(
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Vor-Skip (Button & Doppel-Tipp rechts):",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Vor-Skip (Button & Doppel-Tipp rechts)",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             VideoStore.SKIP_OPTIONS.forEach { sec ->
@@ -799,10 +787,10 @@ private fun OfflineMediaApp(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = "Bestätigung beim ✓-Haken",
-                                color = Color.White,
+                                text = "Bestätigung beim Abhaken",
+                                color = TextPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "Kurze Sicherheitsabfrage vor dem Abhaken",
@@ -817,8 +805,10 @@ private fun OfflineMediaApp(
                                 VideoStore.setConfirmMarkWatched(context, it)
                             },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = AccentGreen
+                                checkedThumbColor = MinimalColors.PillActiveFg,
+                                checkedTrackColor = MinimalColors.PillActiveBg,
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = MinimalColors.Surface
                             )
                         )
                     }
@@ -831,9 +821,9 @@ private fun OfflineMediaApp(
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
                                 text = "2x-Tempo bei Gedrückthalten",
-                                color = Color.White,
+                                color = TextPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "Rechts gedrückt halten im Player = 2x Tempo",
@@ -848,8 +838,10 @@ private fun OfflineMediaApp(
                                 VideoStore.setHoldFor2xEnabled(context, it)
                             },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = AccentGreen
+                                checkedThumbColor = MinimalColors.PillActiveFg,
+                                checkedTrackColor = MinimalColors.PillActiveBg,
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = MinimalColors.Surface
                             )
                         )
                     }
@@ -858,25 +850,26 @@ private fun OfflineMediaApp(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF141418))
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MinimalColors.Surface)
+                            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(8.dp))
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            "Offline: ${allMedia.size} Videos/Audio (${VideoStore.formatSize(mediaBytes)}) • $watchedTotal geschaut",
-                            color = Color.White,
+                            "Offline: ${allMedia.size} Videos/Audio (${VideoStore.formatSize(mediaBytes)}) · $watchedTotal geschaut",
+                            color = TextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
                             "Bücher: ${allBooks.size} (${VideoStore.formatSize(bookBytes)})",
-                            color = Color.White,
+                            color = TextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "• Videos: Movies/YouTube\n• Audio: Music/Podcasts & Music/Hoerbuecher\n• Bücher: Documents/Buecher (öffnet im Reader)",
+                            "Videos: Movies/YouTube\nAudio: Music/Podcasts & Music/Hoerbuecher\nBücher: Documents/Buecher",
                             color = TextSecondary,
                             fontSize = 11.sp,
                             lineHeight = 16.sp
@@ -889,7 +882,7 @@ private fun OfflineMediaApp(
                     showSettings = false
                     reload()
                 }) {
-                    Text("Fertig", color = AccentRed, fontWeight = FontWeight.Bold)
+                    Text("Fertig", color = TextPrimary, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -1020,21 +1013,30 @@ private fun MediaListPane(
                             onClick = {
                                 onSelectFolder(if (viewingWatched) null else WATCHED_FILTER_SENTINEL)
                             },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
                             label = {
                                 Text(
-                                    text = "✓ $watchedLabel (${watched.size})",
+                                    text = "$watchedLabel (${watched.size})",
                                     fontSize = 13.sp,
-                                    fontWeight = if (viewingWatched) FontWeight.SemiBold else FontWeight.Medium
+                                    fontWeight = if (viewingWatched) FontWeight.SemiBold else FontWeight.Normal
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = Color(0xFF192922),
-                                labelColor = AccentGreen,
-                                selectedContainerColor = AccentGreen,
-                                selectedLabelColor = Color.Black
+                                containerColor = MinimalColors.SurfaceElevated,
+                                labelColor = TextPrimary,
+                                iconColor = TextSecondary,
+                                selectedContainerColor = MinimalColors.PillActiveBg,
+                                selectedLabelColor = MinimalColors.PillActiveFg,
+                                selectedLeadingIconColor = MinimalColors.PillActiveFg
                             ),
                             border = null,
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(8.dp)
                         )
                     }
                 }
@@ -1048,20 +1050,20 @@ private fun MediaListPane(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (viewingWatched) "Tippe ✓ zum Wiederherstellen" else "Sortierung: ${sortMode.label}",
+                    text = if (viewingWatched) "Tippe Haken zum Wiederherstellen" else "Sortierung: ${sortMode.label}",
                     color = TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 11.sp
                 )
                 val cleanupLabel = when (deleteDelayDays) {
                     0 -> "Auto-Löschen: Sofort"
-                    -1 -> "Auto-Löschen: AUS"
+                    -1 -> "Auto-Löschen: Aus"
                     else -> "Auto-Löschen: nach $deleteDelayDays Tagen"
                 }
                 Text(
                     text = cleanupLabel,
-                    color = if (deleteDelayDays >= 0) AccentGreen else TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal
                 )
             }
 
@@ -1074,16 +1076,17 @@ private fun MediaListPane(
                 ) {
                     OutlinedButton(
                         onClick = { showDeleteAllWatchedConfirm = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteSweep,
                             contentDescription = null,
-                            tint = AccentRed,
-                            modifier = Modifier.size(18.dp)
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Alle jetzt löschen", color = AccentRed, fontSize = 12.sp)
+                        Text("Alle jetzt löschen", color = TextPrimary, fontSize = 12.sp)
                     }
                 }
             }
@@ -1105,7 +1108,7 @@ private fun MediaListPane(
                     Text(
                         text = when {
                             items.isEmpty() -> emptyMessage
-                            viewingWatched -> "Noch keine Einträge in „✓ $watchedLabel“"
+                            viewingWatched -> "Noch keine Einträge in „$watchedLabel“"
                             else -> "Keine Treffer"
                         },
                         color = TextSecondary,
@@ -1118,22 +1121,28 @@ private fun MediaListPane(
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 items(displayed, key = { it.relativePath }) { item ->
-                    val ratingSuffix = if (item.isWatched && item.rating != VideoRating.NONE) {
-                        " • ${item.rating.emoji} ${item.rating.label}"
-                    } else {
-                        ""
-                    }
                     MediaCard(
                         item = item,
                         watchedNote = if (item.isWatched) {
-                            "${VideoStore.remainingDeleteText(context, item.watchedAt)}$ratingSuffix"
+                            VideoStore.remainingDeleteText(context, item.watchedAt)
                         } else {
                             null
                         },
                         onClick = { onOpenItem(item) },
+                        onSelectRating = { rating ->
+                            VideoStore.setRating(
+                                context = context,
+                                file = item.file,
+                                key = item.relativePath,
+                                title = item.title,
+                                rating = rating,
+                                syncIfWatched = true,
+                            )
+                            onReload()
+                        },
                         onToggleWatched = {
                             if (item.isWatched) {
                                 VideoStore.unmarkWatched(context, item.relativePath, item.file)
@@ -1162,20 +1171,20 @@ private fun MediaListPane(
     if (confirmTarget != null) {
         val delayNote = when (deleteDelayDays) {
             0 -> "Die Datei wird sofort gelöscht."
-            -1 -> "Bleibt in „✓ $watchedLabel“ gespeichert."
-            else -> "Bleibt noch $deleteDelayDays Tage in „✓ $watchedLabel“ abspielbar & wiederherstellbar."
+            -1 -> "Bleibt in „$watchedLabel“ gespeichert."
+            else -> "Bleibt noch $deleteDelayDays Tage in „$watchedLabel“ abspielbar & wiederherstellbar."
         }
         AlertDialog(
             onDismissRequest = { pendingMarkItem = null },
-            containerColor = Color(0xFF1F1F23),
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFCCCCCC),
-            title = { Text("Als ${watchedLabel.lowercase()} markieren?", fontWeight = FontWeight.Bold) },
+            containerColor = MinimalColors.SurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Als ${watchedLabel.lowercase()} markieren?", fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         text = confirmTarget.title,
-                        color = Color.White,
+                        color = TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 2,
@@ -1188,27 +1197,15 @@ private fun MediaListPane(
                     )
                     if (confirmTarget.youtubeId != null) {
                         Text(
-                            text = "Bewertung für YouTube-Sync:",
-                            color = Color.White,
+                            text = "Bewertung",
+                            color = TextSecondary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                VideoRating.DISLIKE,
-                                VideoRating.NEUTRAL,
-                                VideoRating.LIKE
-                            ).forEach { r ->
-                                CategoryChip(
-                                    label = "${r.emoji} ${r.label}",
-                                    selected = pendingMarkRating == r,
-                                    onClick = { pendingMarkRating = r }
-                                )
-                            }
-                        }
+                        ExpandedRatingSegmentedControl(
+                            selectedRating = pendingMarkRating,
+                            onSelect = { pendingMarkRating = it }
+                        )
                     }
                 }
             },
@@ -1225,9 +1222,12 @@ private fun MediaListPane(
                         pendingMarkItem = null
                         performMarkWatched(target, chosenRating)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MinimalColors.PillActiveBg,
+                        contentColor = MinimalColors.PillActiveFg
+                    )
                 ) {
-                    Text("Ja, ${watchedLabel.lowercase()}", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text("Bestätigen", fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -1236,13 +1236,13 @@ private fun MediaListPane(
     if (showDeleteAllWatchedConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteAllWatchedConfirm = false },
-            containerColor = Color(0xFF1F1F23),
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFCCCCCC),
-            title = { Text("Alle geschauten löschen?", fontWeight = FontWeight.Bold) },
+            containerColor = MinimalColors.SurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Alle geschauten löschen?", fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    "Alle ${watched.size} Einträge in „✓ $watchedLabel“ werden dauerhaft vom Gerät (und über Syncthing) gelöscht.",
+                    "Alle ${watched.size} Einträge in „$watchedLabel“ werden dauerhaft vom Gerät (und über Syncthing) gelöscht.",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
@@ -1264,9 +1264,12 @@ private fun MediaListPane(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MinimalColors.PillActiveBg,
+                        contentColor = MinimalColors.PillActiveFg
+                    )
                 ) {
-                    Text("Jetzt löschen", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Jetzt löschen", fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -1368,15 +1371,24 @@ private fun BooksPane(
                     FilterChip(
                         selected = selectedGenre == BOOK_READ_SENTINEL,
                         onClick = { onSelectGenre(if (selectedGenre == BOOK_READ_SENTINEL) null else BOOK_READ_SENTINEL) },
-                        label = { Text("✓ Gelesen ($readCount)", fontSize = 13.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        },
+                        label = { Text("Gelesen ($readCount)", fontSize = 13.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color(0xFF192922),
-                            labelColor = AccentGreen,
-                            selectedContainerColor = AccentGreen,
-                            selectedLabelColor = Color.Black
+                            containerColor = MinimalColors.SurfaceElevated,
+                            labelColor = TextPrimary,
+                            iconColor = TextSecondary,
+                            selectedContainerColor = MinimalColors.PillActiveBg,
+                            selectedLabelColor = MinimalColors.PillActiveFg,
+                            selectedLeadingIconColor = MinimalColors.PillActiveFg
                         ),
                         border = null,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(8.dp)
                     )
                 }
             }
@@ -1393,7 +1405,7 @@ private fun BooksPane(
             Text(
                 text = "${displayed.size} Bücher",
                 color = TextSecondary,
-                fontSize = 12.sp
+                fontSize = 11.sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
@@ -1405,13 +1417,13 @@ private fun BooksPane(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) AccentRed else Color(0xFF222228))
+                            .background(if (active) MinimalColors.PillActiveBg else MinimalColors.SurfaceElevated)
                             .clickable { onSelectLang(code) }
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = label,
-                            color = if (active) Color.White else TextSecondary,
+                            color = if (active) MinimalColors.PillActiveFg else TextSecondary,
                             fontSize = 11.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                         )
@@ -1427,10 +1439,10 @@ private fun BooksPane(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        imageVector = Icons.Default.MenuBook,
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
                         contentDescription = null,
                         tint = TextSecondary,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(44.dp)
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -1503,10 +1515,10 @@ private fun BookCard(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Default.MenuBook,
+                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
                     contentDescription = null,
-                    tint = Color(0xFF818CF8),
-                    modifier = Modifier.size(26.dp)
+                    tint = TextSecondary,
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
@@ -1516,7 +1528,7 @@ private fun BookCard(
                 text = book.title,
                 color = TextPrimary,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 19.sp
@@ -1525,18 +1537,18 @@ private fun BookCard(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = book.author,
-                    color = Color(0xFFD4D4D8),
+                    color = TextSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.height(3.dp))
-            val langTag = if (book.language.isNotBlank()) " • ${book.language.uppercase()}" else ""
-            val recentTag = if (book.lastOpenedAt > 0L && !book.isRead) " • Zuletzt gelesen" else ""
+            val langTag = if (book.language.isNotBlank()) " · ${book.language.uppercase()}" else ""
+            val recentTag = if (book.lastOpenedAt > 0L && !book.isRead) " · Zuletzt gelesen" else ""
             Text(
-                text = "${book.genre}$langTag • ${book.extension}$recentTag",
-                color = if (book.lastOpenedAt > 0L && !book.isRead) Color(0xFFFF8A8A) else TextSecondary,
+                text = "${book.genre}$langTag · ${book.extension}$recentTag",
+                color = if (book.lastOpenedAt > 0L && !book.isRead) TextPrimary else MinimalColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1547,8 +1559,8 @@ private fun BookCard(
             Icon(
                 imageVector = if (book.isRead) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
                 contentDescription = "Als gelesen markieren",
-                tint = if (book.isRead) AccentGreen else TextSecondary,
-                modifier = Modifier.size(22.dp)
+                tint = if (book.isRead) TextPrimary else MinimalColors.TextMuted,
+                modifier = Modifier.size(21.dp)
             )
         }
     }
@@ -1567,21 +1579,21 @@ private fun MiniNowPlayingBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF1F1F26))
+            .background(MinimalColors.SurfaceElevated)
     ) {
-        // YouTube-style live progress indicator along top edge of mini-player
+        // Minimalist thin white live progress hairline along top edge
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.5.dp)
-                .background(Color(0x33FFFFFF))
+                .height(2.dp)
+                .background(MinimalColors.Hairline)
         ) {
             if (progressFraction > 0.001f) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
-                        .height(2.5.dp)
-                        .background(AccentRed)
+                        .height(2.dp)
+                        .background(TextPrimary)
                 )
             }
         }
@@ -1601,22 +1613,22 @@ private fun MiniNowPlayingBar(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(width = 54.dp, height = 34.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(width = 52.dp, height = 32.dp)
+                        .clip(RoundedCornerShape(5.dp))
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(width = 54.dp, height = 34.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF2C2C34)),
+                        .size(width = 52.dp, height = 32.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(MinimalColors.Surface),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (meta.isAudio) Icons.Default.Headphones else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = AccentRed,
-                        modifier = Modifier.size(20.dp)
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -1624,15 +1636,15 @@ private fun MiniNowPlayingBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = meta.title,
-                    color = Color.White,
+                    color = TextPrimary,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isPlaying) "Läuft • ${meta.folder}" else "Pausiert • ${meta.folder}",
-                    color = if (isPlaying) AccentGreen else TextSecondary,
+                    text = if (isPlaying) "Läuft · ${meta.folder}" else "Pausiert · ${meta.folder}",
+                    color = TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1643,7 +1655,7 @@ private fun MiniNowPlayingBar(
                 Icon(
                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Abspielen",
-                    tint = Color.White
+                    tint = TextPrimary
                 )
             }
             IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
@@ -1674,13 +1686,13 @@ private fun CategoryChip(
             )
         },
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color(0xFF222228),
-            labelColor = TextPrimary,
-            selectedContainerColor = Color.White,
-            selectedLabelColor = Color.Black
+            containerColor = MinimalColors.SurfaceElevated,
+            labelColor = TextSecondary,
+            selectedContainerColor = MinimalColors.PillActiveBg,
+            selectedLabelColor = MinimalColors.PillActiveFg
         ),
         border = null,
-        shape = RoundedCornerShape(10.dp)
+        shape = RoundedCornerShape(8.dp)
     )
 }
 
@@ -1689,6 +1701,7 @@ private fun MediaCard(
     item: VideoItem,
     watchedNote: String?,
     onClick: () -> Unit,
+    onSelectRating: (VideoRating) -> Unit,
     onToggleWatched: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1696,16 +1709,17 @@ private fun MediaCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
+            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(Color(0xFF101014))
-                .alpha(if (item.isWatched) 0.65f else 1f)
+                .background(MinimalColors.Bg)
+                .alpha(if (item.isWatched) 0.6f else 1f)
         ) {
             if (item.thumbnailFile != null) {
                 AsyncImage(
@@ -1724,14 +1738,14 @@ private fun MediaCard(
                 )
             } else {
                 Box(
-                    modifier = Modifier.fillMaxSize().background(Color(0xFF1A1A24)),
+                    modifier = Modifier.fillMaxSize().background(MinimalColors.SurfaceElevated),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Headphones,
                         contentDescription = null,
-                        tint = AccentRed,
-                        modifier = Modifier.size(56.dp)
+                        tint = TextSecondary,
+                        modifier = Modifier.size(48.dp)
                     )
                 }
             }
@@ -1741,8 +1755,8 @@ private fun MediaCard(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xCC000000))
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xBF000000))
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1750,10 +1764,10 @@ private fun MediaCard(
                     Icon(
                         imageVector = Icons.Default.Headphones,
                         contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
+                        tint = TextPrimary,
+                        modifier = Modifier.size(12.dp)
                     )
-                    Text("Audio", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text("Audio", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -1763,15 +1777,15 @@ private fun MediaCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xCC000000))
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xBF000000))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = durText,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -1781,64 +1795,84 @@ private fun MediaCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .background(Color(0x66FFFFFF))
+                        .height(3.dp)
+                        .background(Color(0x38FFFFFF))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(item.progressFraction)
-                            .height(4.dp)
-                            .background(AccentRed)
+                            .height(3.dp)
+                            .background(TextPrimary)
                     )
                 }
             }
         }
 
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.title,
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 20.sp
-                )
-                Spacer(Modifier.height(4.dp))
+            Text(
+                text = item.title,
+                color = TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 20.sp
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 val subtitle = when {
-                    watchedNote != null -> "${item.folder} • $watchedNote"
-                    item.isInProgress -> "${item.folder} • ${VideoStore.formatSize(item.sizeBytes)} • Weiter bei ${VideoStore.formatDuration(item.positionMs)}"
-                    else -> "${item.folder} • ${VideoStore.formatSize(item.sizeBytes)}"
+                    watchedNote != null -> "${item.folder} · $watchedNote"
+                    item.isInProgress -> "${item.folder} · Weiter bei ${VideoStore.formatDuration(item.positionMs)}"
+                    else -> "${item.folder} · ${VideoStore.formatSize(item.sizeBytes)}"
                 }
                 Text(
                     text = subtitle,
-                    color = when {
-                        watchedNote != null -> AccentGreen
-                        item.isInProgress -> Color(0xFFFF8A8A)
-                        else -> TextSecondary
-                    },
+                    color = if (item.isInProgress) TextPrimary.copy(alpha = 0.78f) else TextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-            }
 
-            IconButton(
-                onClick = onToggleWatched,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Icon(
-                    imageVector = if (item.isWatched) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
-                    contentDescription = if (item.isWatched) "Wiederherstellen" else "Als geschaut markieren",
-                    tint = if (item.isWatched) AccentGreen else TextSecondary,
-                    modifier = Modifier.size(24.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactRatingSegmentedControl(
+                        selectedRating = item.rating,
+                        onSelect = onSelectRating
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (item.isWatched) MinimalColors.PillActiveBg else MinimalColors.SurfaceElevated)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (item.isWatched) MinimalColors.PillActiveBg else MinimalColors.Hairline,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable(onClick = onToggleWatched),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = if (item.isWatched) "Wiederherstellen" else "Als geschaut markieren",
+                            tint = if (item.isWatched) MinimalColors.PillActiveFg else MinimalColors.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1923,9 +1957,12 @@ private fun PermissionPrompt(
             )
             Button(
                 onClick = onGrant,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MinimalColors.PillActiveBg,
+                    contentColor = MinimalColors.PillActiveFg
+                )
             ) {
-                Text("Zugriff erlauben", color = Color.White)
+                Text("Zugriff erlauben", fontWeight = FontWeight.SemiBold)
             }
         }
     }

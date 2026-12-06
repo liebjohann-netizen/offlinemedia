@@ -54,10 +54,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
@@ -67,9 +66,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.ThumbDown
-import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -812,9 +810,9 @@ private fun PlayerScreen(
         seekFeedbackSide = side
         seekAccumulatedSec += deltaSec
         seekFeedbackText = if (seekAccumulatedSec < 0) {
-            "↺ ${seekAccumulatedSec}s"
+            "${seekAccumulatedSec}s"
         } else {
-            "+${seekAccumulatedSec}s ↻"
+            "+${seekAccumulatedSec}s"
         }
         seekFeedbackNonce++
     }
@@ -888,15 +886,16 @@ private fun PlayerScreen(
                     Box(
                         modifier = Modifier
                             .size(190.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF1E1E24)),
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MinimalColors.SurfaceElevated)
+                            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Headphones,
                             contentDescription = null,
-                            tint = Color(0xFFFF3B3B),
-                            modifier = Modifier.size(72.dp)
+                            tint = MinimalColors.TextSecondary,
+                            modifier = Modifier.size(64.dp)
                         )
                     }
                 }
@@ -1093,11 +1092,11 @@ private fun PlayerScreen(
             )
         }
 
-        // 4. Temporary 2x hold pill (YouTube-style)
+        // 4. Temporary 2x hold pill (calm monochrome glass)
         AnimatedVisibility(
             visible = isTemp2x && !isInPip && !showEndscreen,
-            enter = fadeIn() + scaleIn(initialScale = 0.9f),
-            exit = fadeOut() + scaleOut(targetScale = 0.9f),
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -1105,54 +1104,64 @@ private fun PlayerScreen(
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xCC000000))
-                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xB8000000))
+                    .border(0.75.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = "2x Tempo",
-                    color = Color.White,
+                    text = "2x",
+                    color = MinimalColors.TextPrimary,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Medium
                 )
                 Icon(
                     imageVector = Icons.Default.FastForward,
                     contentDescription = null,
-                    tint = Color(0xFFFF3B3B),
-                    modifier = Modifier.size(16.dp)
+                    tint = MinimalColors.TextPrimary,
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
 
-        // 5. Double-Tap Seek Feedback Pill (Left or Right)
+        // 5. Double-Tap Seek Feedback Pill (Left or Right, pure vector icon)
         AnimatedVisibility(
             visible = seekFeedbackText != null && !isInPip && !showEndscreen,
-            enter = fadeIn() + scaleIn(initialScale = 0.85f),
-            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+            exit = fadeOut() + scaleOut(targetScale = 0.9f),
             modifier = Modifier
                 .align(if (seekFeedbackSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 52.dp)
+                .padding(horizontal = 54.dp)
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xB8000000))
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xAA000000))
+                    .border(0.75.dp, Color(0x26FFFFFF), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Default.Replay,
+                    contentDescription = null,
+                    tint = MinimalColors.TextPrimary,
+                    modifier = Modifier
+                        .size(17.dp)
+                        .graphicsLayer { scaleX = if (seekFeedbackSide > 0) -1f else 1f }
+                )
                 Text(
                     text = seekFeedbackText ?: "",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
 
-        // 6. Netflix-Style Vertical Brightness Slider (Left) — visible on swipe OR when controls visible
+        // 6. Minimalist Vertical Brightness Rail (Left) — visible on swipe OR when controls visible
         val showBrightnessBar = !isInPip && !showEndscreen && (controlsVisible || activeSwipeHud == "brightness")
         AnimatedVisibility(
             visible = showBrightnessBar,
@@ -1160,13 +1169,12 @@ private fun PlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 14.dp)
+                .padding(start = 10.dp)
         ) {
-            VerticalNetflixSlider(
+            VerticalMinimalRail(
                 fraction = brightnessFraction,
-                accentColor = Color(0xFFFBBF24),
-                icon = Icons.Default.BrightnessHigh,
-                label = "${(brightnessFraction * 100).roundToInt()}%",
+                icon = Icons.Outlined.LightMode,
+                isActivelyDragging = activeSwipeHud == "brightness",
                 onValueChange = {
                     interactionNonce++
                     onSetBrightness(it)
@@ -1174,7 +1182,7 @@ private fun PlayerScreen(
             )
         }
 
-        // 7. Netflix-Style Vertical Volume Slider (Right) — visible on swipe OR when controls visible
+        // 7. Minimalist Vertical Volume Rail (Right) — visible on swipe OR when controls visible
         val showVolumeBar = !isInPip && !showEndscreen && (controlsVisible || activeSwipeHud == "volume")
         AnimatedVisibility(
             visible = showVolumeBar,
@@ -1182,13 +1190,12 @@ private fun PlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 14.dp)
+                .padding(end = 10.dp)
         ) {
-            VerticalNetflixSlider(
+            VerticalMinimalRail(
                 fraction = volumeFraction,
-                accentColor = Color(0xFFFF3B3B),
-                icon = if (volumeFraction <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                label = "${(volumeFraction * 100).roundToInt()}%",
+                icon = if (volumeFraction <= 0.01f) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                isActivelyDragging = activeSwipeHud == "volume",
                 onValueChange = {
                     interactionNonce++
                     onSetVolume(it)
@@ -1196,7 +1203,7 @@ private fun PlayerScreen(
             )
         }
 
-        // 8. Top Control Bar (when controls visible)
+        // 8. Top Control Bar (calm monochrome)
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -1208,7 +1215,7 @@ private fun PlayerScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xD9000000), Color.Transparent)
+                            colors = listOf(Color(0xCC000000), Color.Transparent)
                         )
                     )
                     .statusBarsPadding()
@@ -1220,14 +1227,14 @@ private fun PlayerScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Zurück",
-                        tint = Color.White
+                        tint = MinimalColors.TextPrimary
                     )
                 }
 
                 Text(
                     text = meta?.title ?: "",
-                    color = Color.White,
-                    fontSize = 15.sp,
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1239,7 +1246,8 @@ private fun PlayerScreen(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF34D399).copy(alpha = 0.25f))
+                            .background(Color(0x28FFFFFF))
+                            .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(8.dp))
                             .clickable {
                                 zoomScale = 1f
                                 panOffset = Offset.Zero
@@ -1252,14 +1260,14 @@ private fun PlayerScreen(
                         Icon(
                             imageVector = Icons.Default.ZoomOutMap,
                             contentDescription = "Zoom zurücksetzen",
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier.size(14.dp)
+                            tint = MinimalColors.TextPrimary,
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "${String.format("%.1f", zoomScale)}x",
-                            color = Color(0xFF34D399),
+                            color = MinimalColors.TextPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -1269,7 +1277,8 @@ private fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x44FFFFFF))
+                        .background(Color(0x24FFFFFF))
+                        .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
                         .clickable {
                             interactionNonce++
                             onCycleSpeed()
@@ -1278,9 +1287,9 @@ private fun PlayerScreen(
                 ) {
                     Text(
                         text = speedLabel,
-                        color = Color.White,
+                        color = MinimalColors.TextPrimary,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
@@ -1288,7 +1297,7 @@ private fun PlayerScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (sleepLabel != null) Color(0xFF34D399).copy(alpha = 0.25f) else Color.Transparent)
+                        .background(if (sleepLabel != null) Color(0x28FFFFFF) else Color.Transparent)
                         .clickable {
                             interactionNonce++
                             onOpenSleepTimer()
@@ -1300,15 +1309,15 @@ private fun PlayerScreen(
                     Icon(
                         imageVector = Icons.Default.Bedtime,
                         contentDescription = "Sleep-Timer",
-                        tint = if (sleepLabel != null) Color(0xFF34D399) else Color.White,
-                        modifier = Modifier.size(20.dp)
+                        tint = if (sleepLabel != null) MinimalColors.TextPrimary else Color(0xCCFFFFFF),
+                        modifier = Modifier.size(19.dp)
                     )
                     if (sleepLabel != null) {
                         Text(
                             text = sleepLabel,
-                            color = Color(0xFF34D399),
+                            color = MinimalColors.TextPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -1318,7 +1327,8 @@ private fun PlayerScreen(
                         Icon(
                             imageVector = Icons.Default.PictureInPictureAlt,
                             contentDescription = "Pop-up-Fenster",
-                            tint = Color.White
+                            tint = Color(0xCCFFFFFF),
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1330,13 +1340,14 @@ private fun PlayerScreen(
                     Icon(
                         imageVector = Icons.Default.CheckCircleOutline,
                         contentDescription = "Als geschaut markieren",
-                        tint = Color(0xFF34D399)
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
         }
 
-        // 9. Clean Center Playback Controls (NO big Prev/Next — only compact Skip Back, Play/Pause, Skip Forward)
+        // 9. Clean Center Playback Controls (compact Skip Back, Play/Pause, Skip Forward)
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -1344,43 +1355,44 @@ private fun PlayerScreen(
             modifier = Modifier.align(Alignment.Center)
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(26.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Compact Skip-Back Button (e.g. -5s)
+                // Compact Skip-Back Button
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color(0x77000000))
+                        .background(Color(0x52000000))
+                        .border(0.75.dp, Color(0x22FFFFFF), CircleShape)
                         .clickable {
                             interactionNonce++
                             onSeekRelative(-skipBackSeconds * 1000L)
                             triggerSeekFeedback(-1, -skipBackSeconds)
                         }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Replay,
                         contentDescription = "${skipBackSeconds}s zurück",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(22.dp)
                     )
                     Text(
                         text = "${skipBackSeconds}s",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        color = Color(0xCCFFFFFF),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
                 // Play / Pause Button
                 Box(
                     modifier = Modifier
-                        .size(66.dp)
+                        .size(62.dp)
                         .clip(CircleShape)
-                        .background(Color(0xAA000000))
-                        .border(1.5.dp, Color(0x44FFFFFF), CircleShape)
+                        .background(Color(0x6B000000))
+                        .border(0.75.dp, Color(0x30FFFFFF), CircleShape)
                         .clickable {
                             interactionNonce++
                             onTogglePlayPause()
@@ -1390,37 +1402,38 @@ private fun PlayerScreen(
                     Icon(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Abspielen",
-                        tint = Color.White,
-                        modifier = Modifier.size(38.dp)
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(34.dp)
                     )
                 }
 
-                // Compact Skip-Forward Button (e.g. +15s)
+                // Compact Skip-Forward Button
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color(0x77000000))
+                        .background(Color(0x52000000))
+                        .border(0.75.dp, Color(0x22FFFFFF), CircleShape)
                         .clickable {
                             interactionNonce++
                             onSeekRelative(skipForwardSeconds * 1000L)
                             triggerSeekFeedback(1, skipForwardSeconds)
                         }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Replay,
                         contentDescription = "${skipForwardSeconds}s vor",
-                        tint = Color.White,
+                        tint = MinimalColors.TextPrimary,
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(22.dp)
                             .graphicsLayer { scaleX = -1f }
                     )
                     Text(
                         text = "${skipForwardSeconds}s",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        color = Color(0xCCFFFFFF),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -1439,8 +1452,8 @@ private fun PlayerScreen(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xBB000000))
-                    .border(1.dp, Color(0x5534D399), RoundedCornerShape(16.dp))
+                    .background(Color(0xAA000000))
+                    .border(0.75.dp, Color(0x30FFFFFF), RoundedCornerShape(16.dp))
                     .clickable {
                         zoomScale = 1f
                         panOffset = Offset.Zero
@@ -1452,74 +1465,74 @@ private fun PlayerScreen(
                 Icon(
                     imageVector = Icons.Default.ZoomOutMap,
                     contentDescription = "Zoom zurücksetzen",
-                    tint = Color(0xFF34D399),
-                    modifier = Modifier.size(15.dp)
+                    tint = MinimalColors.TextPrimary,
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = "${String.format("%.1f", zoomScale)}x · Reset",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
 
-        // 11. Netflix-Style "Als geschaut markieren" Button near the end (e.g. >= 90% / 95%)
+        // 11. Minimalist End-Button near the end (e.g. >= 90% / 95%)
         AnimatedVisibility(
             visible = showNetflixEndButton,
-            enter = fadeIn() + scaleIn(initialScale = 0.92f),
-            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            enter = fadeIn() + scaleIn(initialScale = 0.94f),
+            exit = fadeOut() + scaleOut(targetScale = 0.94f),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(
                     end = 18.dp,
-                    bottom = if (controlsVisible) 98.dp else 24.dp
+                    bottom = if (controlsVisible) 102.dp else 24.dp
                 )
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xF0FFFFFF))
-                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MinimalColors.PillActiveBg)
+                    .padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .clickable(onClick = onEndButtonMarkWatched)
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(18.dp)
+                        tint = MinimalColors.PillActiveFg,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Als geschaut markieren",
-                        color = Color.Black,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        color = MinimalColors.PillActiveFg,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
                 IconButton(
                     onClick = onDismissEndPrompt,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(26.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Ausblenden",
                         tint = Color(0xFF52525B),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
         }
 
-        // 12. Bottom Control Bar (Time, Compact Rating Strip, Smooth Seekbar)
+        // 12. Bottom Control Bar (Time, Clean Monochrome Segmented Rating, Crisp Monochrome Seekbar)
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -1531,7 +1544,7 @@ private fun PlayerScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xE0000000))
+                            colors = listOf(Color.Transparent, Color(0xD6000000))
                         )
                     )
                     .navigationBarsPadding()
@@ -1545,44 +1558,19 @@ private fun PlayerScreen(
                     val displayPos = if (isScrubbing) scrubPositionMs else positionMs
                     Text(
                         text = "${VideoStore.formatDuration(displayPos).ifEmpty { "0:00" }} / ${VideoStore.formatDuration(durationMs).ifEmpty { "0:00" }}",
-                        color = Color.White,
+                        color = Color(0xDDFFFFFF),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Normal
                     )
 
-                    // Compact 3-stage rating pills directly accessible in player controls
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompactRatingChip(
-                            emoji = "👎",
-                            selected = currentRating == VideoRating.DISLIKE,
-                            activeColor = Color(0xFFEF4444),
-                            onClick = {
-                                interactionNonce++
-                                onSelectRating(VideoRating.DISLIKE)
-                            }
-                        )
-                        CompactRatingChip(
-                            emoji = "😐",
-                            selected = currentRating == VideoRating.NEUTRAL,
-                            activeColor = Color(0xFF71717A),
-                            onClick = {
-                                interactionNonce++
-                                onSelectRating(VideoRating.NEUTRAL)
-                            }
-                        )
-                        CompactRatingChip(
-                            emoji = "👍",
-                            selected = currentRating == VideoRating.LIKE,
-                            activeColor = Color(0xFF34D399),
-                            onClick = {
-                                interactionNonce++
-                                onSelectRating(VideoRating.LIKE)
-                            }
-                        )
-                    }
+                    CompactRatingSegmentedControl(
+                        selectedRating = currentRating,
+                        onSelect = {
+                            interactionNonce++
+                            onSelectRating(it)
+                        },
+                        transparentBackdrop = true
+                    )
                 }
 
                 val safeDuration = durationMs.coerceAtLeast(1L)
@@ -1603,9 +1591,9 @@ private fun PlayerScreen(
                         interactionNonce++
                     },
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFFF3B3B),
-                        activeTrackColor = Color(0xFFFF3B3B),
-                        inactiveTrackColor = Color(0x55FFFFFF)
+                        thumbColor = MinimalColors.TextPrimary,
+                        activeTrackColor = MinimalColors.TextPrimary,
+                        inactiveTrackColor = Color(0x38FFFFFF)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1638,10 +1626,10 @@ private fun PlayerScreen(
         if (showSleepDialog) {
             AlertDialog(
                 onDismissRequest = onDismissSleepDialog,
-                containerColor = Color(0xFF1F1F23),
-                titleContentColor = Color.White,
-                textContentColor = Color(0xFFCCCCCC),
-                title = { Text("Sleep-Timer", fontWeight = FontWeight.Bold) },
+                containerColor = MinimalColors.SurfaceElevated,
+                titleContentColor = MinimalColors.TextPrimary,
+                textContentColor = MinimalColors.TextSecondary,
+                title = { Text("Sleep-Timer", fontWeight = FontWeight.SemiBold) },
                 text = {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1665,10 +1653,10 @@ private fun PlayerScreen(
                                 onClick = { onSelectSleepMinutes(mins) },
                                 label = { Text(label, fontSize = 13.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = Color(0xFF2B2B33),
-                                    labelColor = Color.White,
-                                    selectedContainerColor = Color(0xFF34D399),
-                                    selectedLabelColor = Color.Black
+                                    containerColor = MinimalColors.Surface,
+                                    labelColor = MinimalColors.TextPrimary,
+                                    selectedContainerColor = MinimalColors.PillActiveBg,
+                                    selectedLabelColor = MinimalColors.PillActiveFg
                                 ),
                                 border = null
                             )
@@ -1677,7 +1665,7 @@ private fun PlayerScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = onDismissSleepDialog) {
-                        Text("Schließen", color = Color.White)
+                        Text("Schließen", color = MinimalColors.TextPrimary)
                     }
                 }
             )
@@ -1688,32 +1676,35 @@ private fun PlayerScreen(
             val delayDays = VideoStore.getDeleteDelayDays(context)
             val detail = when (delayDays) {
                 0 -> "Die Datei wird sofort vom Gerät gelöscht."
-                -1 -> "Das Video wird in „✓ Geschaut“ verschoben und bleibt gespeichert."
-                else -> "Das Video wandert in „✓ Geschaut“ und wird nach $delayDays Tagen automatisch gelöscht."
+                -1 -> "Das Video wird in „Geschaut“ verschoben und bleibt gespeichert."
+                else -> "Das Video wandert in „Geschaut“ und wird nach $delayDays Tagen automatisch gelöscht."
             }
             AlertDialog(
                 onDismissRequest = onDismissMarkWatchedConfirm,
-                containerColor = Color(0xFF1F1F23),
-                titleContentColor = Color.White,
-                textContentColor = Color(0xFFCCCCCC),
-                title = { Text("Als geschaut markieren?", fontWeight = FontWeight.Bold) },
+                containerColor = MinimalColors.SurfaceElevated,
+                titleContentColor = MinimalColors.TextPrimary,
+                textContentColor = MinimalColors.TextSecondary,
+                title = { Text("Als geschaut markieren?", fontWeight = FontWeight.SemiBold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(meta.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(detail, color = Color(0xFFA1A1AA), fontSize = 13.sp)
+                        Text(meta.title, color = MinimalColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(detail, color = MinimalColors.TextSecondary, fontSize = 13.sp)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = onDismissMarkWatchedConfirm) {
-                        Text("Abbrechen", color = Color(0xFFA1A1AA))
+                        Text("Abbrechen", color = MinimalColors.TextSecondary)
                     }
                 },
                 confirmButton = {
                     Button(
                         onClick = onConfirmMarkWatched,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34D399))
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MinimalColors.PillActiveBg,
+                            contentColor = MinimalColors.PillActiveFg
+                        )
                     ) {
-                        Text("Ja, geschaut", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Als geschaut markieren", fontWeight = FontWeight.SemiBold)
                     }
                 }
             )
@@ -1721,86 +1712,76 @@ private fun PlayerScreen(
     }
 }
 
+/**
+ * Ultra-slim, low-stimulation vertical rail for Brightness & Volume.
+ * Visually just a delicate 3.5dp frosted bar + clean vector icon,
+ * while offering a comfortable 40dp touch drag area.
+ */
 @Composable
-private fun VerticalNetflixSlider(
+private fun VerticalMinimalRail(
     fraction: Float,
-    accentColor: Color,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
+    isActivelyDragging: Boolean,
     onValueChange: (Float) -> Unit,
 ) {
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    var draggingRail by remember { mutableStateOf(false) }
     val latestFraction by rememberUpdatedState(fraction)
+    val showDetail = isActivelyDragging || draggingRail
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0x99000000))
-            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .width(38.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(if (showDetail) Color(0x52000000) else Color.Transparent)
+            .padding(vertical = 10.dp)
             .pointerInput(Unit) {
-                detectVerticalDragGestures { change, dragAmount ->
-                    change.consume()
-                    val h = trackHeightPx.coerceAtLeast(80f)
-                    onValueChange((latestFraction - dragAmount / h).coerceIn(0f, 1f))
-                }
+                detectVerticalDragGestures(
+                    onDragStart = { draggingRail = true },
+                    onDragEnd = { draggingRail = false },
+                    onDragCancel = { draggingRail = false },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        val h = trackHeightPx.coerceAtLeast(80f)
+                        onValueChange((latestFraction - dragAmount / h).coerceIn(0f, 1f))
+                    }
+                )
             }
     ) {
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        if (showDetail) {
+            Text(
+                text = "${(fraction * 100).roundToInt()}",
+                color = Color(0xCCFFFFFF),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
         Box(
             modifier = Modifier
-                .width(8.dp)
-                .heightIn(min = 100.dp, max = 165.dp)
-                .fillMaxHeight(0.38f)
+                .width(if (showDetail) 4.dp else 3.dp)
+                .heightIn(min = 104.dp, max = 160.dp)
+                .fillMaxHeight(0.34f)
                 .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color(0x44FFFFFF)),
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color(0x2EFFFFFF)),
             contentAlignment = Alignment.BottomCenter
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(fraction.coerceIn(0f, 1f))
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(accentColor)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xE6FFFFFF))
             )
         }
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(18.dp)
+            tint = if (showDetail) MinimalColors.TextPrimary else Color(0xAAFFFFFF),
+            modifier = Modifier.size(16.dp)
         )
-    }
-}
-
-@Composable
-private fun CompactRatingChip(
-    emoji: String,
-    selected: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) activeColor.copy(alpha = 0.35f) else Color(0x33FFFFFF))
-            .border(
-                width = 1.dp,
-                color = if (selected) activeColor else Color.Transparent,
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text = emoji, fontSize = 13.sp)
     }
 }
 
@@ -1816,12 +1797,10 @@ private fun EndscreenOverlay(
     onPlaySuggestion: (VideoItem) -> Unit,
     onClose: () -> Unit,
 ) {
-    val context = LocalContext.current
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xEA0B0B0E))
+            .background(Color(0xF20A0A0C))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -1831,8 +1810,8 @@ private fun EndscreenOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Top bar: Status + Replay + Close
             Row(
@@ -1842,31 +1821,32 @@ private fun EndscreenOverlay(
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF34D399).copy(alpha = 0.2f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(MinimalColors.SurfaceElevated)
+                        .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(7.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
-                        tint = Color(0xFF34D399),
-                        modifier = Modifier.size(15.dp)
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = if (meta.isAudio) "Gehört" else "Geschaut",
-                        color = Color(0xFF34D399),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        color = MinimalColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
                 Text(
                     text = meta.title,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -1875,16 +1855,16 @@ private fun EndscreenOverlay(
                 if (canReplay) {
                     OutlinedButton(
                         onClick = onReplay,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Replay,
                             contentDescription = "Nochmal",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            tint = MinimalColors.TextPrimary,
+                            modifier = Modifier.size(15.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Nochmal", color = Color.White, fontSize = 12.sp)
+                        Text("Nochmal", color = MinimalColors.TextPrimary, fontSize = 12.sp)
                     }
                 }
 
@@ -1892,82 +1872,57 @@ private fun EndscreenOverlay(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Schließen",
-                        tint = Color.White
+                        tint = MinimalColors.TextSecondary
                     )
                 }
             }
 
-            // 3-Stage Rating Card: Dislike | Neutral | Like
+            // Clean Monochrome 3-Stage Rating Card: Dislike | Neutral | Like
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF18181E))
-                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MinimalColors.SurfaceElevated)
+                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Wie hat es dir gefallen?",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = "Bewertung",
+                    color = MinimalColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    EndscreenRatingButton(
-                        modifier = Modifier.weight(1f),
-                        emoji = "👎",
-                        label = "Dislike",
-                        selected = currentRating == VideoRating.DISLIKE,
-                        accent = Color(0xFFEF4444),
-                        onClick = { onSelectRating(VideoRating.DISLIKE) }
-                    )
-                    EndscreenRatingButton(
-                        modifier = Modifier.weight(1f),
-                        emoji = "😐",
-                        label = "Neutral",
-                        selected = currentRating == VideoRating.NEUTRAL || currentRating == VideoRating.NONE,
-                        accent = Color(0xFFA1A1AA),
-                        onClick = { onSelectRating(VideoRating.NEUTRAL) }
-                    )
-                    EndscreenRatingButton(
-                        modifier = Modifier.weight(1f),
-                        emoji = "👍",
-                        label = "Like",
-                        selected = currentRating == VideoRating.LIKE,
-                        accent = Color(0xFF34D399),
-                        onClick = { onSelectRating(VideoRating.LIKE) }
-                    )
-                }
+                ExpandedRatingSegmentedControl(
+                    selectedRating = currentRating,
+                    onSelect = onSelectRating
+                )
 
                 val syncNote = if (isYouTubeVideo) {
                     when (currentRating) {
-                        VideoRating.LIKE -> "YouTube-Sync: Als geschaut markieren + aus „Später ansehen“ + 👍 Like"
-                        VideoRating.DISLIKE -> "YouTube-Sync: Als geschaut markieren + aus „Später ansehen“ + 👎 Dislike"
-                        else -> "YouTube-Sync: Als geschaut markieren + aus „Später ansehen“ entfernen"
+                        VideoRating.LIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Like"
+                        VideoRating.DISLIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Dislike"
+                        else -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen"
                     }
                 } else {
-                    "Bewertung gespeichert (${currentRating.label})"
+                    "Gespeichert: ${currentRating.label}"
                 }
                 Text(
                     text = syncNote,
-                    color = Color(0xFFA1A1AA),
+                    color = MinimalColors.TextMuted,
                     fontSize = 11.sp
                 )
             }
 
-            // "Als Nächstes" Suggestions (3-4 videos, prioritizing same folder)
+            // "Als Nächstes" Suggestions
             if (suggestions.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "Als Nächstes",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        color = MinimalColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
 
                     if (isLandscape) {
@@ -1984,7 +1939,7 @@ private fun EndscreenOverlay(
                             }
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             suggestions.forEach { item ->
                                 SuggestionRowCard(
                                     item = item,
@@ -2003,46 +1958,16 @@ private fun EndscreenOverlay(
                 ) {
                     Button(
                         onClick = onClose,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B3B))
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MinimalColors.PillActiveBg,
+                            contentColor = MinimalColors.PillActiveFg
+                        )
                     ) {
-                        Text("Zurück zur Übersicht", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Zurück zur Übersicht", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun EndscreenRatingButton(
-    modifier: Modifier = Modifier,
-    emoji: String,
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) accent.copy(alpha = 0.24f) else Color(0xFF24242C))
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) accent else Color(0x1FFFFFFF),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(text = emoji, fontSize = 22.sp)
-        Text(
-            text = label,
-            color = if (selected) Color.White else Color(0xFFA1A1AA),
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-        )
     }
 }
 
@@ -2056,14 +1981,15 @@ private fun SuggestionTileCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1A1A20))
+            .background(MinimalColors.Surface)
+            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(Color(0xFF101014))
+                .background(MinimalColors.Bg)
         ) {
             if (item.thumbnailFile != null) {
                 AsyncImage(
@@ -2077,8 +2003,8 @@ private fun SuggestionTileCard(
                     Icon(
                         imageVector = if (item.kind == MediaKind.AUDIO) Icons.Default.Headphones else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color(0xFFFF3B3B),
-                        modifier = Modifier.size(30.dp)
+                        tint = MinimalColors.TextSecondary,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }
@@ -2089,19 +2015,19 @@ private fun SuggestionTileCard(
                         .align(Alignment.BottomEnd)
                         .padding(5.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xCC000000))
+                        .background(Color(0xBF000000))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
-                    Text(dur, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text(dur, color = MinimalColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
         Column(modifier = Modifier.padding(8.dp)) {
             Text(
                 text = item.title,
-                color = Color.White,
+                color = MinimalColors.TextPrimary,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 15.sp
@@ -2109,7 +2035,7 @@ private fun SuggestionTileCard(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = item.folder,
-                color = Color(0xFFA1A1AA),
+                color = MinimalColors.TextMuted,
                 fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2128,7 +2054,8 @@ private fun SuggestionRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1A1A20))
+            .background(MinimalColors.Surface)
+            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2136,10 +2063,10 @@ private fun SuggestionRowCard(
     ) {
         Box(
             modifier = Modifier
-                .width(124.dp)
+                .width(120.dp)
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color(0xFF101014))
+                .clip(RoundedCornerShape(6.dp))
+                .background(MinimalColors.Bg)
         ) {
             if (item.thumbnailFile != null) {
                 AsyncImage(
@@ -2153,8 +2080,8 @@ private fun SuggestionRowCard(
                     Icon(
                         imageVector = if (item.kind == MediaKind.AUDIO) Icons.Default.Headphones else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color(0xFFFF3B3B),
-                        modifier = Modifier.size(28.dp)
+                        tint = MinimalColors.TextSecondary,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -2165,19 +2092,19 @@ private fun SuggestionRowCard(
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xCC000000))
+                        .background(Color(0xBF000000))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
-                    Text(dur, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text(dur, color = MinimalColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.title,
-                color = Color.White,
+                color = MinimalColors.TextPrimary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 17.sp
@@ -2185,7 +2112,7 @@ private fun SuggestionRowCard(
             Spacer(Modifier.height(3.dp))
             Text(
                 text = item.folder,
-                color = Color(0xFFA1A1AA),
+                color = MinimalColors.TextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
