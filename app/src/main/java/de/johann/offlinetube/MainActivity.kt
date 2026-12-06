@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,8 +32,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CheckCircle
@@ -67,6 +71,8 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -76,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,6 +111,7 @@ import androidx.media3.session.SessionToken
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -175,7 +183,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun OfflineMediaApp(
     onOpenVideo: (VideoItem) -> Unit,
@@ -203,17 +211,90 @@ private fun OfflineMediaApp(
     var showSettings by remember { mutableStateOf(false) }
     var deleteDelayDays by remember { mutableIntStateOf(VideoStore.getDeleteDelayDays(context)) }
     var watchedPercent by remember { mutableIntStateOf(VideoStore.getWatchedThresholdPercent(context)) }
+    var skipBackSeconds by remember { mutableIntStateOf(VideoStore.getSkipBackSeconds(context)) }
+    var skipForwardSeconds by remember { mutableIntStateOf(VideoStore.getSkipForwardSeconds(context)) }
+    var confirmMarkWatched by remember { mutableStateOf(VideoStore.isConfirmMarkWatched(context)) }
+    var holdFor2xEnabled by remember { mutableStateOf(VideoStore.isHoldFor2xEnabled(context)) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
     // Background playback state for Mini Now-Playing bar
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var nowPlayingMeta by remember { mutableStateOf<ActiveMediaMeta?>(PlaybackService.currentMeta) }
     var isBgPlaying by remember { mutableStateOf(false) }
+    var miniProgressFraction by remember { mutableFloatStateOf(0f) }
+
+    fun dismissMiniPlayerIfWatched(targetRelativePath: String? = null) {
+        val active = PlaybackService.currentMeta ?: nowPlayingMeta
+        if (active == null) {
+            nowPlayingMeta = null
+            isBgPlaying = false
+            miniProgressFraction = 0f
+            return
+        }
+        val matchesTarget = targetRelativePath != null && active.relativePath == targetRelativePath
+        val alreadyFinished = VideoStore.isWatched(context, active.relativePath) || !File(active.filePath).exists()
+        if (matchesTarget || alreadyFinished) {
+            mediaController?.stop()
+            mediaController?.clearMediaItems()
+            PlaybackService.currentMeta = null
+            nowPlayingMeta = null
+            isBgPlaying = false
+            miniProgressFraction = 0f
+        }
+    }
 
     fun reload() {
         hasPermission = checkStoragePermission()
-        nowPlayingMeta = PlaybackService.currentMeta
+        val mc = mediaController
+        val active = PlaybackService.currentMeta
+        if (active == null ||
+            VideoStore.isWatched(context, active.relativePath) ||
+            !File(active.filePath).exists() ||
+            (mc != null && (mc.mediaItemCount == 0 || mc.playbackState == Player.STATE_IDLE || mc.playbackState == Player.STATE_ENDED))
+        ) {
+            if (active != null && (VideoStore.isWatched(context, active.relativePath) || !File(active.filePath).exists())) {
+                PlaybackService.currentMeta = null
+            }
+            nowPlayingMeta = null
+            isBgPlaying = false
+            miniProgressFraction = 0f
+        } else {
+            nowPlayingMeta = active
+            if (mc != null) {
+                isBgPlaying = mc.isPlaying
+                if (mc.duration > 0L) {
+                    miniProgressFraction = (mc.currentPosition.toFloat() / mc.duration.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+        }
         refreshTrigger++
+    }
+
+    // Keep Mini-Player live progress & auto-dismiss in sync
+    LaunchedEffect(nowPlayingMeta, mediaController) {
+        while (nowPlayingMeta != null) {
+            val mc = mediaController
+            val active = PlaybackService.currentMeta
+            if (active == null || VideoStore.isWatched(context, active.relativePath)) {
+                nowPlayingMeta = null
+                isBgPlaying = false
+                miniProgressFraction = 0f
+                break
+            }
+            if (mc != null) {
+                if (mc.playbackState == Player.STATE_ENDED || mc.playbackState == Player.STATE_IDLE || mc.mediaItemCount == 0) {
+                    nowPlayingMeta = null
+                    isBgPlaying = false
+                    miniProgressFraction = 0f
+                    break
+                }
+                isBgPlaying = mc.isPlaying
+                if (mc.duration > 0L) {
+                    miniProgressFraction = (mc.currentPosition.toFloat() / mc.duration.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            delay(1000L)
+        }
     }
 
     DisposableEffect(context) {
@@ -322,6 +403,7 @@ private fun OfflineMediaApp(
                     MiniNowPlayingBar(
                         meta = active,
                         isPlaying = isBgPlaying,
+                        progressFraction = miniProgressFraction,
                         onOpen = onReopenActivePlayer,
                         onTogglePlay = {
                             val mc = mediaController ?: return@MiniNowPlayingBar
@@ -333,6 +415,7 @@ private fun OfflineMediaApp(
                             PlaybackService.currentMeta = null
                             nowPlayingMeta = null
                             isBgPlaying = false
+                            miniProgressFraction = 0f
                         }
                     )
                 }
@@ -511,9 +594,11 @@ private fun OfflineMediaApp(
                         searchQuery = searchQuery,
                         sortMode = sortMode,
                         deleteDelayDays = deleteDelayDays,
+                        confirmMarkWatched = confirmMarkWatched,
                         watchedLabel = "Geschaut",
                         emptyMessage = "Noch keine Videos in Movies/YouTube",
                         onOpenItem = onOpenVideo,
+                        onItemMarkedWatched = { relPath -> dismissMiniPlayerIfWatched(relPath) },
                         onReload = { reload() },
                         snackbarHostState = snackbarHostState
                     )
@@ -525,9 +610,11 @@ private fun OfflineMediaApp(
                         searchQuery = searchQuery,
                         sortMode = sortMode,
                         deleteDelayDays = deleteDelayDays,
+                        confirmMarkWatched = confirmMarkWatched,
                         watchedLabel = "Gehört",
                         emptyMessage = "Noch keine Podcasts oder Hörspiele geladen.\n\nLege am Laptop einfach Audio-Dateien in ~/Medien/Podcasts oder ~/Medien/Hoerbuecher — sie landen über Syncthing automatisch hier!",
                         onOpenItem = onOpenVideo,
+                        onItemMarkedWatched = { relPath -> dismissMiniPlayerIfWatched(relPath) },
                         onReload = { reload() },
                         snackbarHostState = snackbarHostState
                     )
@@ -563,6 +650,10 @@ private fun OfflineMediaApp(
     if (showSettings) {
         val mediaBytes = remember(allMedia) { allMedia.sumOf { it.sizeBytes } }
         val bookBytes = remember(allBooks) { allBooks.sumOf { it.sizeBytes } }
+        val watchedVideoCount = remember(allMedia) { allMedia.count { it.kind == MediaKind.VIDEO && it.isWatched } }
+        val watchedAudioCount = remember(allMedia) { allMedia.count { it.kind == MediaKind.AUDIO && it.isWatched } }
+        val watchedTotal = watchedVideoCount + watchedAudioCount
+
         AlertDialog(
             onDismissRequest = { showSettings = false },
             containerColor = Color(0xFF1F1F23),
@@ -570,16 +661,53 @@ private fun OfflineMediaApp(
             textContentColor = Color(0xFFCCCCCC),
             title = { Text("Einstellungen", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 1. Direct link to ✓ Geschaut folder
+                    OutlinedButton(
+                        onClick = {
+                            if (watchedVideoCount > 0 || watchedAudioCount == 0) {
+                                activeTab = MainTab.VIDEOS
+                                selectedVideoFolder = WATCHED_FILTER_SENTINEL
+                            } else {
+                                activeTab = MainTab.AUDIO
+                                selectedAudioFolder = WATCHED_FILTER_SENTINEL
+                            }
+                            showSettings = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = AccentGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (watchedTotal > 0) "✓ Geschaut-Ordner öffnen ($watchedTotal)" else "✓ Geschaut-Ordner (leer)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    // 2. Delete delay after watched
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Geschaute Videos & Audio löschen:",
+                            text = "Lösch-Frist nach Geschaut:",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(2 to "2 Tage", 0 to "Sofort", -1 to "Nie").forEach { (days, label) ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            VideoStore.DELETE_DELAY_OPTIONS.forEach { (days, label) ->
                                 CategoryChip(
                                     label = label,
                                     selected = deleteDelayDays == days,
@@ -591,15 +719,17 @@ private fun OfflineMediaApp(
                             }
                         }
                         Text(
-                            text = "Bücher werden nie automatisch gelöscht.",
+                            text = "Geschaute Videos bleiben so lange in „✓ Geschaut“ abspielbar & wiederherstellbar. Bücher werden nie automatisch gelöscht.",
                             color = TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
                         )
                     }
 
+                    // 3. Threshold for watched & Netflix-style end button
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Automatisch abhaken ab:",
+                            text = "Schwelle für „Geschaut“ & End-Button:",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
@@ -618,6 +748,113 @@ private fun OfflineMediaApp(
                         }
                     }
 
+                    // 4. Individual Skip Times (Back & Forward)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Zurück-Skip (Button & Doppel-Tipp links):",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VideoStore.SKIP_OPTIONS.forEach { sec ->
+                                CategoryChip(
+                                    label = "${sec}s",
+                                    selected = skipBackSeconds == sec,
+                                    onClick = {
+                                        skipBackSeconds = sec
+                                        VideoStore.setSkipBackSeconds(context, sec)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Vor-Skip (Button & Doppel-Tipp rechts):",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VideoStore.SKIP_OPTIONS.forEach { sec ->
+                                CategoryChip(
+                                    label = "${sec}s",
+                                    selected = skipForwardSeconds == sec,
+                                    onClick = {
+                                        skipForwardSeconds = sec
+                                        VideoStore.setSkipForwardSeconds(context, sec)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // 5. Behavior Switches
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Bestätigung beim ✓-Haken",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Kurze Sicherheitsabfrage vor dem Abhaken",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = confirmMarkWatched,
+                            onCheckedChange = {
+                                confirmMarkWatched = it
+                                VideoStore.setConfirmMarkWatched(context, it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = AccentGreen
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "2x-Tempo bei Gedrückthalten",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Rechts gedrückt halten im Player = 2x Tempo",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = holdFor2xEnabled,
+                            onCheckedChange = {
+                                holdFor2xEnabled = it
+                                VideoStore.setHoldFor2xEnabled(context, it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = AccentGreen
+                            )
+                        )
+                    }
+
+                    // 6. Storage Stats
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -627,7 +864,13 @@ private fun OfflineMediaApp(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            "Offline: ${allMedia.size} Videos/Audio (${VideoStore.formatSize(mediaBytes)}) • ${allBooks.size} Bücher (${VideoStore.formatSize(bookBytes)})",
+                            "Offline: ${allMedia.size} Videos/Audio (${VideoStore.formatSize(mediaBytes)}) • $watchedTotal geschaut",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "Bücher: ${allBooks.size} (${VideoStore.formatSize(bookBytes)})",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -661,26 +904,64 @@ private fun MediaListPane(
     searchQuery: String,
     sortMode: SortMode,
     deleteDelayDays: Int,
+    confirmMarkWatched: Boolean,
     watchedLabel: String,
     emptyMessage: String,
     onOpenItem: (VideoItem) -> Unit,
+    onItemMarkedWatched: (String) -> Unit,
     onReload: () -> Unit,
     snackbarHostState: SnackbarHostState,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var pendingMarkItem by remember { mutableStateOf<VideoItem?>(null) }
+    var pendingMarkRating by remember { mutableStateOf(VideoRating.NEUTRAL) }
+    var showDeleteAllWatchedConfirm by remember { mutableStateOf(false) }
+
     val unwatched = remember(items) { items.filter { !it.isWatched } }
     val watched = remember(items) { items.filter { it.isWatched }.sortedByDescending { it.watchedAt } }
     val folderCounts = remember(unwatched) {
-        unwatched.groupingBy { it.folder }.eachCount().toSortedMap(String.CASE_INSENSITIVE_ORDER)
+        val grouped = unwatched.groupingBy { it.folder }.eachCount()
+        grouped.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.key.equals("South Park", ignoreCase = true) }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.key }
+        )
     }
 
     LaunchedEffect(folderCounts, watched.size) {
-        if (selectedFolder == WATCHED_FILTER_SENTINEL && watched.isEmpty()) {
+        val validFolders = folderCounts.map { it.key }.toSet()
+        if (selectedFolder != null && selectedFolder != WATCHED_FILTER_SENTINEL && selectedFolder !in validFolders) {
             onSelectFolder(null)
-        } else if (selectedFolder != null && selectedFolder != WATCHED_FILTER_SENTINEL && selectedFolder !in folderCounts) {
-            onSelectFolder(null)
+        }
+    }
+
+    fun performMarkWatched(item: VideoItem, rating: VideoRating) {
+        val deletedNow = VideoStore.markWatched(
+            context = context,
+            file = item.file,
+            key = item.relativePath,
+            title = item.title,
+            rating = rating,
+        )
+        onItemMarkedWatched(item.relativePath)
+        onReload()
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            if (deletedNow) {
+                snackbarHostState.showSnackbar("„${item.title}“ gelöscht")
+            } else {
+                val suffix = if (deleteDelayDays > 0) " (Löschung in $deleteDelayDays Tagen)" else ""
+                val res = snackbarHostState.showSnackbar(
+                    message = "Als ${watchedLabel.lowercase()} markiert$suffix",
+                    actionLabel = "Rückgängig",
+                    duration = SnackbarDuration.Short
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    VideoStore.unmarkWatched(context, item.relativePath, item.file)
+                    onReload()
+                }
+            }
         }
     }
 
@@ -725,14 +1006,14 @@ private fun MediaListPane(
                         onClick = { onSelectFolder(null) }
                     )
                 }
-                items(folderCounts.entries.toList()) { (folder, count) ->
+                items(folderCounts, key = { it.key }) { (folder, count) ->
                     CategoryChip(
                         label = "$folder ($count)",
                         selected = selectedFolder == folder,
                         onClick = { onSelectFolder(if (selectedFolder == folder) null else folder) }
                     )
                 }
-                if (watched.isNotEmpty()) {
+                if (watched.isNotEmpty() || viewingWatched) {
                     item {
                         FilterChip(
                             selected = viewingWatched,
@@ -792,15 +1073,7 @@ private fun MediaListPane(
                     horizontalArrangement = Arrangement.End
                 ) {
                     OutlinedButton(
-                        onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                val count = VideoStore.deleteAllWatchedNow(context)
-                                withContext(Dispatchers.Main) {
-                                    onReload()
-                                    snackbarHostState.showSnackbar("$count Dateien gelöscht")
-                                }
-                            }
-                        },
+                        onClick = { showDeleteAllWatchedConfirm = true },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Icon(
@@ -830,7 +1103,11 @@ private fun MediaListPane(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = if (items.isEmpty()) emptyMessage else "Keine Treffer",
+                        text = when {
+                            items.isEmpty() -> emptyMessage
+                            viewingWatched -> "Noch keine Einträge in „✓ $watchedLabel“"
+                            else -> "Keine Treffer"
+                        },
                         color = TextSecondary,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center,
@@ -844,48 +1121,155 @@ private fun MediaListPane(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 items(displayed, key = { it.relativePath }) { item ->
+                    val ratingSuffix = if (item.isWatched && item.rating != VideoRating.NONE) {
+                        " • ${item.rating.emoji} ${item.rating.label}"
+                    } else {
+                        ""
+                    }
                     MediaCard(
                         item = item,
                         watchedNote = if (item.isWatched) {
-                            VideoStore.remainingDeleteText(context, item.watchedAt)
+                            "${VideoStore.remainingDeleteText(context, item.watchedAt)}$ratingSuffix"
                         } else {
                             null
                         },
                         onClick = { onOpenItem(item) },
                         onToggleWatched = {
                             if (item.isWatched) {
-                                VideoStore.unmarkWatched(context, item.relativePath)
+                                VideoStore.unmarkWatched(context, item.relativePath, item.file)
                                 onReload()
                                 scope.launch {
                                     snackbarHostState.currentSnackbarData?.dismiss()
                                     snackbarHostState.showSnackbar("„${item.title}“ wiederhergestellt")
                                 }
+                            } else if (confirmMarkWatched) {
+                                pendingMarkRating = item.rating.takeIf { it != VideoRating.NONE } ?: VideoRating.NEUTRAL
+                                pendingMarkItem = item
                             } else {
-                                val deletedNow = VideoStore.markWatched(context, item.file, item.relativePath)
-                                onReload()
-                                scope.launch {
-                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                    if (deletedNow) {
-                                        snackbarHostState.showSnackbar("„${item.title}“ gelöscht")
-                                    } else {
-                                        val suffix = if (deleteDelayDays > 0) " (Löschung in $deleteDelayDays Tagen)" else ""
-                                        val res = snackbarHostState.showSnackbar(
-                                            message = "Als ${watchedLabel.lowercase()} markiert$suffix",
-                                            actionLabel = "Rückgängig",
-                                            duration = SnackbarDuration.Short
-                                        )
-                                        if (res == SnackbarResult.ActionPerformed) {
-                                            VideoStore.unmarkWatched(context, item.relativePath)
-                                            onReload()
-                                        }
-                                    }
-                                }
+                                performMarkWatched(
+                                    item = item,
+                                    rating = item.rating.takeIf { it != VideoRating.NONE } ?: VideoRating.NEUTRAL
+                                )
                             }
                         }
                     )
                 }
             }
         }
+    }
+
+    val confirmTarget = pendingMarkItem
+    if (confirmTarget != null) {
+        val delayNote = when (deleteDelayDays) {
+            0 -> "Die Datei wird sofort gelöscht."
+            -1 -> "Bleibt in „✓ $watchedLabel“ gespeichert."
+            else -> "Bleibt noch $deleteDelayDays Tage in „✓ $watchedLabel“ abspielbar & wiederherstellbar."
+        }
+        AlertDialog(
+            onDismissRequest = { pendingMarkItem = null },
+            containerColor = Color(0xFF1F1F23),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFCCCCCC),
+            title = { Text("Als ${watchedLabel.lowercase()} markieren?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = confirmTarget.title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = delayNote,
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    if (confirmTarget.youtubeId != null) {
+                        Text(
+                            text = "Bewertung für YouTube-Sync:",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                VideoRating.DISLIKE,
+                                VideoRating.NEUTRAL,
+                                VideoRating.LIKE
+                            ).forEach { r ->
+                                CategoryChip(
+                                    label = "${r.emoji} ${r.label}",
+                                    selected = pendingMarkRating == r,
+                                    onClick = { pendingMarkRating = r }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMarkItem = null }) {
+                    Text("Abbrechen", color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = confirmTarget
+                        val chosenRating = pendingMarkRating
+                        pendingMarkItem = null
+                        performMarkWatched(target, chosenRating)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen)
+                ) {
+                    Text("Ja, ${watchedLabel.lowercase()}", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showDeleteAllWatchedConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllWatchedConfirm = false },
+            containerColor = Color(0xFF1F1F23),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFCCCCCC),
+            title = { Text("Alle geschauten löschen?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Alle ${watched.size} Einträge in „✓ $watchedLabel“ werden dauerhaft vom Gerät (und über Syncthing) gelöscht.",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllWatchedConfirm = false }) {
+                    Text("Abbrechen", color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllWatchedConfirm = false
+                        scope.launch(Dispatchers.IO) {
+                            val count = VideoStore.deleteAllWatchedNow(context)
+                            withContext(Dispatchers.Main) {
+                                onReload()
+                                snackbarHostState.showSnackbar("$count Dateien gelöscht")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                ) {
+                    Text("Jetzt löschen", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
@@ -1174,77 +1558,101 @@ private fun BookCard(
 private fun MiniNowPlayingBar(
     meta: ActiveMediaMeta,
     isPlaying: Boolean,
+    progressFraction: Float,
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF1F1F26))
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        val thumb = meta.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-        if (thumb != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(context).data(thumb).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(width = 54.dp, height = 34.dp)
-                    .clip(RoundedCornerShape(6.dp))
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(width = 54.dp, height = 34.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF2C2C34)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (meta.isAudio) Icons.Default.Headphones else Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = AccentRed,
-                    modifier = Modifier.size(20.dp)
+        // YouTube-style live progress indicator along top edge of mini-player
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(Color(0x33FFFFFF))
+        ) {
+            if (progressFraction > 0.001f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                        .height(2.5.dp)
+                        .background(AccentRed)
                 )
             }
         }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = meta.title,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = if (isPlaying) "Läuft im Hintergrund • ${meta.folder}" else "Pausiert • ${meta.folder}",
-                color = AccentGreen,
-                fontSize = 11.sp,
-                maxLines = 1
-            )
-        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val thumb = meta.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+            if (thumb != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(thumb).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 54.dp, height = 34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(width = 54.dp, height = 34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF2C2C34)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (meta.isAudio) Icons.Default.Headphones else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = AccentRed,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
 
-        IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Abspielen",
-                tint = Color.White
-            )
-        }
-        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Schließen",
-                tint = TextSecondary
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = meta.title,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isPlaying) "Läuft • ${meta.folder}" else "Pausiert • ${meta.folder}",
+                    color = if (isPlaying) AccentGreen else TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Abspielen",
+                    tint = Color.White
+                )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Schließen",
+                    tint = TextSecondary
+                )
+            }
         }
     }
 }

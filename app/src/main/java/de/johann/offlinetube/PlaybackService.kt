@@ -39,6 +39,9 @@ class PlaybackService : MediaSessionService() {
         var currentMeta: ActiveMediaMeta? = null
 
         @Volatile
+        var isPlayerActivityForeground: Boolean = false
+
+        @Volatile
         var sleepTimerEndMs: Long = SLEEP_OFF
 
         fun setSleepTimerMinutes(minutes: Int) {
@@ -110,19 +113,24 @@ class PlaybackService : MediaSessionService() {
                         sleepTimerEndMs = SLEEP_OFF
                     }
                     val file = File(meta.filePath)
-                    VideoStore.markWatched(applicationContext, file, meta.relativePath)
+                    VideoStore.markWatched(applicationContext, file, meta.relativePath, meta.title)
+                    // Clear active meta so the bottom mini-player disappears automatically once finished
+                    currentMeta = null
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val meta = currentMeta ?: return
-                if (!isPlaying && exo.duration > 0L) {
+                if (!isPlaying && exo.duration > 0L && exo.playbackState != Player.STATE_ENDED) {
                     val pos = exo.currentPosition.coerceAtLeast(0L)
                     val dur = exo.duration.coerceAtLeast(0L)
                     val threshold = VideoStore.getWatchedThresholdPercent(applicationContext)
                     val pct = (pos.toDouble() / dur.toDouble()) * 100.0
-                    if (dur > 10_000L && threshold < 100 && pct >= threshold) {
-                        VideoStore.markWatched(applicationContext, File(meta.filePath), meta.relativePath)
+                    // When paused in background past threshold, auto-mark watched & dismiss mini-player.
+                    // While PlayerActivity is in foreground, PlayerActivity shows the Netflix-style end button instead.
+                    if (!isPlayerActivityForeground && dur > 10_000L && threshold < 100 && pct >= threshold) {
+                        VideoStore.markWatched(applicationContext, File(meta.filePath), meta.relativePath, meta.title)
+                        currentMeta = null
                     } else {
                         VideoStore.saveProgress(applicationContext, meta.relativePath, pos, dur)
                     }

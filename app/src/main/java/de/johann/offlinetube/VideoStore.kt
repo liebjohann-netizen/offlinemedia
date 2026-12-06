@@ -2,11 +2,28 @@ package de.johann.offlinetube
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import org.json.JSONObject
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 enum class MediaKind { VIDEO, AUDIO }
+
+enum class VideoRating(
+    val wireValue: String,
+    val label: String,
+    val emoji: String,
+) {
+    NONE("", "Keine", ""),
+    DISLIKE("dislike", "Dislike", "👎"),
+    NEUTRAL("neutral", "Neutral", "😐"),
+    LIKE("like", "Like", "👍");
+
+    companion object {
+        fun fromWire(value: String?): VideoRating =
+            entries.firstOrNull { it.wireValue == value } ?: NONE
+    }
+}
 
 data class VideoItem(
     val file: File,
@@ -21,6 +38,8 @@ data class VideoItem(
     val durationMs: Long,
     val lastWatchedAt: Long,
     val watchedAt: Long, // 0L = unwatched, >0L = timestamp when marked as watched
+    val rating: VideoRating = VideoRating.NONE,
+    val youtubeId: String? = null,
 ) {
     val isWatched: Boolean get() = watchedAt > 0L
 
@@ -37,14 +56,30 @@ data class VideoItem(
 
 object VideoStore {
     private const val PREFS_NAME = "offlinetube_prefs"
-    private const val KEY_DELETE_DELAY_DAYS = "delete_delay_days" // -1 = never, 0 = immediately, 2 = 2 days (default)
+    private const val KEY_DELETE_DELAY_DAYS = "delete_delay_days" // -1 = never, 0 = immediately, 2/3/7 days
     private const val KEY_WATCHED_PERCENT = "auto_delete_percent" // 90, 95, 100
     private const val KEY_PLAYBACK_SPEED = "playback_speed"
+    private const val KEY_SKIP_BACK_SEC = "skip_back_seconds" // 5, 10, 15, 30
+    private const val KEY_SKIP_FORWARD_SEC = "skip_forward_seconds" // 5, 10, 15, 30
+    private const val KEY_CONFIRM_MARK_WATCHED = "confirm_mark_watched"
+    private const val KEY_HOLD_FOR_2X = "hold_for_2x_enabled"
+
+    const val YOUTUBE_ROOT_PATH = "/storage/emulated/0/Movies/YouTube"
+    private const val EVENTS_FILE_NAME = ".offlinemedia-events.json"
 
     val SCAN_ROOTS = listOf(
-        "/storage/emulated/0/Movies/YouTube" to "Videos",
+        YOUTUBE_ROOT_PATH to "Videos",
         "/storage/emulated/0/Music/Podcasts" to "Podcasts",
         "/storage/emulated/0/Music/Hoerbuecher" to "Hörspiele",
+    )
+
+    val SKIP_OPTIONS = listOf(5, 10, 15, 30)
+    val DELETE_DELAY_OPTIONS = listOf(
+        0 to "Sofort",
+        2 to "2 Tage",
+        3 to "3 Tage",
+        7 to "7 Tage",
+        -1 to "Nie",
     )
 
     private val VIDEO_EXTENSIONS = setOf("webm", "mp4", "mkv", "m4v", "mov")
@@ -52,11 +87,14 @@ object VideoStore {
     private val THUMB_EXTENSIONS = listOf("jpg", "jpeg", "webp", "png")
     private val FOLDER_COVER_NAMES = listOf("cover", "folder", "poster", "front")
     private val TRAILING_ID_REGEX = Regex("""\s*\[[A-Za-z0-9_-]{8,40}]\s*$""")
+    private val YOUTUBE_ID_REGEX = Regex("""\[([A-Za-z0-9_-]{11})]\s*$""")
+
+    private val eventsLock = Any()
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** -1 = Nie, 0 = Sofort, 2 = Nach 2 Tagen (Standard) */
+    /** -1 = Nie, 0 = Sofort, 2/3/7 = Nach X Tagen (Standard: 2) */
     fun getDeleteDelayDays(context: Context): Int =
         prefs(context).getInt(KEY_DELETE_DELAY_DAYS, 2)
 
@@ -69,6 +107,34 @@ object VideoStore {
 
     fun setWatchedThresholdPercent(context: Context, percent: Int) {
         prefs(context).edit().putInt(KEY_WATCHED_PERCENT, percent).apply()
+    }
+
+    fun getSkipBackSeconds(context: Context): Int =
+        prefs(context).getInt(KEY_SKIP_BACK_SEC, 5).coerceIn(5, 60)
+
+    fun setSkipBackSeconds(context: Context, seconds: Int) {
+        prefs(context).edit().putInt(KEY_SKIP_BACK_SEC, seconds).apply()
+    }
+
+    fun getSkipForwardSeconds(context: Context): Int =
+        prefs(context).getInt(KEY_SKIP_FORWARD_SEC, 15).coerceIn(5, 60)
+
+    fun setSkipForwardSeconds(context: Context, seconds: Int) {
+        prefs(context).edit().putInt(KEY_SKIP_FORWARD_SEC, seconds).apply()
+    }
+
+    fun isConfirmMarkWatched(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CONFIRM_MARK_WATCHED, true)
+
+    fun setConfirmMarkWatched(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CONFIRM_MARK_WATCHED, enabled).apply()
+    }
+
+    fun isHoldFor2xEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_HOLD_FOR_2X, true)
+
+    fun setHoldFor2xEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_HOLD_FOR_2X, enabled).apply()
     }
 
     fun getPlaybackSpeed(context: Context): Float =
@@ -86,6 +152,12 @@ object VideoStore {
 
     fun getWatchedAt(context: Context, key: String): Long =
         prefs(context).getLong("watched_$key", 0L)
+
+    fun isWatched(context: Context, key: String): Boolean =
+        getWatchedAt(context, key) > 0L
+
+    fun getRating(context: Context, key: String): VideoRating =
+        VideoRating.fromWire(prefs(context).getString("rating_$key", ""))
 
     fun saveProgress(context: Context, key: String, positionMs: Long, durationMs: Long) {
         val editor = prefs(context).edit()
@@ -105,8 +177,59 @@ object VideoStore {
         }
     }
 
-    /** Marks media as watched. If delay == 0 ("Sofort"), deletes immediately and returns true. */
-    fun markWatched(context: Context, file: File, key: String): Boolean {
+    fun extractYoutubeId(file: File): String? {
+        val match = YOUTUBE_ID_REGEX.find(file.nameWithoutExtension) ?: return null
+        return match.groupValues.getOrNull(1)?.takeIf { it.length == 11 }
+    }
+
+    fun setRating(
+        context: Context,
+        file: File,
+        key: String,
+        title: String,
+        rating: VideoRating,
+        syncIfWatched: Boolean = true,
+    ) {
+        prefs(context).edit().putString("rating_$key", rating.wireValue).apply()
+        if (syncIfWatched && (isWatched(context, key) || !file.exists())) {
+            val ytId = extractYoutubeId(file)
+            if (ytId != null) {
+                writeYouTubeEvent(
+                    videoId = ytId,
+                    title = title,
+                    watched = true,
+                    rating = if (rating == VideoRating.NONE) VideoRating.NEUTRAL else rating,
+                )
+            }
+        }
+    }
+
+    /**
+     * Marks media as watched and writes a Syncthing event for YouTube videos.
+     * If delay == 0 ("Sofort"), deletes immediately and returns true.
+     */
+    fun markWatched(
+        context: Context,
+        file: File,
+        key: String,
+        title: String = cleanTitle(file.nameWithoutExtension),
+        rating: VideoRating? = null,
+    ): Boolean {
+        val effectiveRating = when {
+            rating != null && rating != VideoRating.NONE -> rating
+            else -> getRating(context, key).takeIf { it != VideoRating.NONE } ?: VideoRating.NEUTRAL
+        }
+
+        val ytId = extractYoutubeId(file)
+        if (ytId != null) {
+            writeYouTubeEvent(
+                videoId = ytId,
+                title = title,
+                watched = true,
+                rating = effectiveRating,
+            )
+        }
+
         val delayDays = getDeleteDelayDays(context)
         if (delayDays == 0) {
             deleteVideoAndSidecars(context, file, key)
@@ -114,15 +237,20 @@ object VideoStore {
         }
         prefs(context).edit()
             .putLong("watched_$key", System.currentTimeMillis())
+            .putString("rating_$key", effectiveRating.wireValue)
             .remove("pos_$key")
             .apply()
         return false
     }
 
-    fun unmarkWatched(context: Context, key: String) {
+    fun unmarkWatched(context: Context, key: String, file: File? = null) {
         prefs(context).edit()
             .remove("watched_$key")
             .apply()
+        val ytId = file?.let { extractYoutubeId(it) }
+        if (ytId != null) {
+            removeYouTubeEvent(ytId)
+        }
     }
 
     fun clearAllPrefsFor(context: Context, key: String) {
@@ -131,7 +259,105 @@ object VideoStore {
             .remove("dur_$key")
             .remove("ts_$key")
             .remove("watched_$key")
+            .remove("rating_$key")
             .apply()
+    }
+
+    private fun eventsFile(): File? {
+        val dir = File(YOUTUBE_ROOT_PATH)
+        if (!dir.exists() || !dir.isDirectory) return null
+        return File(dir, EVENTS_FILE_NAME)
+    }
+
+    private fun readEventsRoot(file: File): JSONObject {
+        if (!file.exists() || !file.isFile) {
+            return JSONObject().apply {
+                put("version", 1)
+                put("events", JSONObject())
+            }
+        }
+        return try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            if (!root.has("events") || root.optJSONObject("events") == null) {
+                root.put("events", JSONObject())
+            }
+            root.put("version", 1)
+            root
+        } catch (_: Exception) {
+            JSONObject().apply {
+                put("version", 1)
+                put("events", JSONObject())
+            }
+        }
+    }
+
+    private fun saveEventsRoot(file: File, root: JSONObject) {
+        val events = root.optJSONObject("events")
+        if (events != null) {
+            val cutoff = System.currentTimeMillis() - 90L * 24L * 60L * 60L * 1000L
+            val toRemove = mutableListOf<String>()
+            val keys = events.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val obj = events.optJSONObject(k)
+                val ts = obj?.optLong("updatedAt", 0L) ?: 0L
+                if (ts in 1L until cutoff) {
+                    toRemove.add(k)
+                }
+            }
+            for (k in toRemove) events.remove(k)
+        }
+        val payload = root.toString(2) + "\n"
+        try {
+            val tmp = File(file.parentFile, "$EVENTS_FILE_NAME.tmp")
+            tmp.writeText(payload, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(payload, Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+            try {
+                file.writeText(payload, Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun writeYouTubeEvent(
+        videoId: String,
+        title: String,
+        watched: Boolean,
+        rating: VideoRating,
+    ) {
+        if (videoId.length != 11) return
+        val file = eventsFile() ?: return
+        synchronized(eventsLock) {
+            val root = readEventsRoot(file)
+            val events = root.getJSONObject("events")
+            val entry = JSONObject().apply {
+                put("videoId", videoId)
+                put("title", title)
+                put("watched", watched)
+                put("rating", rating.wireValue.ifEmpty { VideoRating.NEUTRAL.wireValue })
+                put("updatedAt", System.currentTimeMillis())
+            }
+            events.put(videoId, entry)
+            saveEventsRoot(file, root)
+        }
+    }
+
+    fun removeYouTubeEvent(videoId: String) {
+        if (videoId.length != 11) return
+        val file = eventsFile() ?: return
+        if (!file.exists()) return
+        synchronized(eventsLock) {
+            val root = readEventsRoot(file)
+            val events = root.optJSONObject("events") ?: return
+            if (events.has(videoId)) {
+                events.remove(videoId)
+                saveEventsRoot(file, root)
+            }
+        }
     }
 
     /** Deletes watched items whose watchedAt timestamp is older than deleteDelayDays. Returns count deleted. */
@@ -255,6 +481,8 @@ object VideoStore {
                                 durationMs = p.getLong("dur_$rel", 0L),
                                 lastWatchedAt = p.getLong("ts_$rel", 0L),
                                 watchedAt = p.getLong("watched_$rel", 0L),
+                                rating = VideoRating.fromWire(p.getString("rating_$rel", "")),
+                                youtubeId = extractYoutubeId(f),
                             )
                         )
                     }
@@ -263,6 +491,32 @@ object VideoStore {
             walk(root)
         }
         return result
+    }
+
+    /** Returns up to [limit] unwatched next suggestions, prioritizing the same folder. */
+    fun getSuggestions(
+        context: Context,
+        currentRelativePath: String,
+        currentFolder: String,
+        isAudio: Boolean,
+        limit: Int = 4,
+    ): List<VideoItem> {
+        val targetKind = if (isAudio) MediaKind.AUDIO else MediaKind.VIDEO
+        val candidates = scanVideos(context).filter {
+            it.kind == targetKind && !it.isWatched && it.relativePath != currentRelativePath
+        }
+        val (sameFolder, otherFolders) = candidates.partition {
+            it.folder.equals(currentFolder, ignoreCase = true)
+        }
+        val sortedSame = sameFolder.sortedWith(
+            compareByDescending<VideoItem> { it.isInProgress }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        )
+        val sortedOther = otherFolders.sortedWith(
+            compareByDescending<VideoItem> { it.isInProgress }
+                .thenByDescending { it.lastModified }
+        )
+        return (sortedSame + sortedOther).take(limit)
     }
 
     fun extractDurationMs(mediaFile: File): Long {

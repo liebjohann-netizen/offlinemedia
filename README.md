@@ -1,40 +1,99 @@
 # OfflineMedia
 
-Schlanker, 100 % werbefreier **Offline-Video- & Audio-Player für Android** (Kotlin + Jetpack Compose + Media3/ExoPlayer) — gebaut für den Einsatz zusammen mit **MeTube + Syncthing**.
+Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Android** (Kotlin + Jetpack Compose + Media3/ExoPlayer) — gebaut für den Einsatz zusammen mit **MeTube + Syncthing** (funktioniert aber auch komplett eigenständig mit beliebigen lokalen Ordnern).
 
-## Features
+---
 
-- **3-Tab-Zentrale (Videos | Audio | Bücher):** Alle Offline-Medien sauber an einem Ort umschaltbar.
-- **Videos & Audio offline:** Spielt `.webm`, `.mp4`, `.mkv`, `.mov`, `.mp3`, `.m4a`, `.m4b`, `.opus`, `.ogg`, `.flac` direkt vom lokalen Speicher — kein laufender Server, kein Internet nötig.
-- **Bücher-Regal:** Zeigt `.epub` / `.pdf` / `.cbz` aus `Documents/Buecher` inkl. EPUB-Cover, Titel/Autor, Suche & ✓-Gelesen-Haken; ein Tipp öffnet das Buch direkt im installierten E-Book-Reader.
-- **Echte YouTube-Thumbnails & Cover:** Liest `<Dateiname>.jpg` (sowie `cover.jpg` / `folder.jpg` für Hörspiele & Podcasts) statt zufälliger Video-Standbilder und bereinigt Video-IDs aus dem Titel.
-- **Ordner als Kategorien:** Unterordner (z. B. `Dokus`, `Wissenschaft`, `South Park`, `Podcasts`, `Hörspiele`) erscheinen direkt oben als Filter-Chips.
-- **Position merken:** Speichert alle 2 Sekunden die genaue Abspielposition und sortiert angefangene Inhalte automatisch ganz nach oben (*Weiterschauen*).
-- **Hintergrund-Wiedergabe:** Echter `MediaSessionService` — Display sperren und weiterhören inkl. Sperrbildschirm-Steuerung und Mini-Player-Leiste.
-- **Pop-up-Fenster (PiP):** Eigener PiP-Button im Player + automatisches PiP beim Wischen zum Homescreen.
-- **Sleep-Timer:** `15 / 30 / 45 / 60 Min` oder `Ende der Folge` direkt im Player.
-- **Geschwindigkeit:** `1x / 1.25x / 1.5x / 1.75x / 2x`.
-- **✓-Geschaut + sicheres 2-Tage-Aufräumen:** Abgehakte oder fertig geschaute Inhalte (≥ 95 %) wandern mit Rückgängig-Option in `✓ Geschaut` und werden nach 2 Tagen automatisch (inkl. Cover) gelöscht — über Syncthing auch auf dem Server/Laptop.
+## Features (v1.3)
 
-## Gescannte Ordner auf dem Handy
+### Videoplayer – Gesten & Bedienung
+- **Pinch-to-Zoom & Verschieben:** Mit zwei Fingern stufenlos ins Video ranzoomen (`1x`–`4x`), Bild frei verschieben + 1-Tipp-Reset (`Reset`-Chip oder Doppel-Tipp in die Mitte).
+- **Netflix-Style Swipe-Regler (Hoch- & Querformat):** Links hoch/runter swipen steuert die **Helligkeit**, rechts hoch/runter die **Lautstärke** — bei pausiertem Video / eingeblendeten Controls sind beide Balken auch direkt sichtbar und ziehbar.
+- **Aufgeräumte Controls:** Keine überladenen Prev/Next-Buttons — stattdessen kompakte **Zurück-Skip**- (`5s`) & **Vor-Skip**-Buttons (`15s`, beides frei einstellbar).
+- **Doppel-Tipp links & rechts:** Spult um die eingestellten Skip-Zeiten zurück bzw. vor (mehrfach tippen addiert sich).
+- **Rechts gedrückt halten = 2x Tempo:** Solange der Finger rechts gedrückt bleibt, läuft das Video mit `2x` Geschwindigkeit (beim Loslassen sofort zurück auf das gewählte Tempo).
+- **Geschwindigkeit, PiP & Sleep-Timer:** `1x / 1.25x / 1.5x / 1.75x / 2x`, Pop-up-Fenster (Picture-in-Picture) & Sleep-Timer (`15 / 30 / 45 / 60 Min` oder `Ende der Folge`).
 
-- `/storage/emulated/0/Movies/YouTube` (Videos + Unterordner)
-- `/storage/emulated/0/Music/Podcasts` (Podcasts)
-- `/storage/emulated/0/Music/Hoerbuecher` (Hörspiele & Hörbücher)
+### Video-Ende, Bewertung & „Als Nächstes“
+- **Netflix-Style End-Button:** Ab der eingestellten Schwelle (`90 %` / `95 %`) erscheint unten rechts ein kompakter Button **„Als geschaut markieren“**.
+- **YouTube-Style Endscreen & 3-Stufen-Bewertung:** Am Video-Ende kannst du mit einem Tipp bewerten (**👎 Dislike** · **😐 Neutral** · **👍 Like**) und direkt eines der **3–4 vorgeschlagenen nächsten Videos** (bevorzugt aus demselben Ordner) starten.
+- **YouTube-Algorithmus-Rückkanal (optional):** Für YouTube-Videos mit `[VideoID]` im Dateinamen schreibt OfflineMedia Status + Bewertung in `Movies/YouTube/.offlinemedia-events.json`. Zusammen mit Syncthing und einer passenden Browser-Extension werden Videos so automatisch auf YouTube als geschaut markiert, aus „Später ansehen“ entfernt und gelikt/dislikt.
+- **YouTube-Style Mini-Player:** Live-Mini-Player am unteren Rand mit Fortschrittsbalken, Play/Pause, Schließen und 1-Tipp zurück zum Vollbild — verschwindet automatisch, sobald das Video fertig geschaut wurde.
 
-*(Tipp: Eine leere `.nomedia`-Datei im Ordner verhindert, dass die `.jpg`-Cover in der Handy-Galerie auftauchen.)*
+### 3-Tab-Mediathek & Sichere Aufbewahrung
+- **Videos | Audio | Bücher:** Alle Offline-Medien sauber in einer App.
+  - **Videos:** `.webm`, `.mp4`, `.mkv`, `.m4v`, `.mov` inkl. echter `<Dateiname>.jpg`-Thumbnails und Ordnern als Kategorie-Chips (z. B. `Dokus`, `Wissenschaft`, `South Park`).
+  - **Audio:** `.mp3`, `.m4a`, `.m4b`, `.opus`, `.ogg`, `.flac`, `.wav`, `.aac` mit `cover.jpg` / `folder.jpg` und Hintergrund-Wiedergabe (`MediaSessionService` + Sperrbildschirm-Steuerung).
+  - **Bücher:** `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi` mit automatischer EPUB-Cover-Extraktion, Genre-Chips, DE/EN-Sprachfilter und 1-Tipp-Öffnen im installierten E-Book-Reader.
+- **Sicherheitsabfrage & „✓ Geschaut“-Ordner:** Optionaler Bestätigungsdialog beim ✓-Haken. Geschaute Inhalte bleiben je nach Einstellung (`Sofort / 2 Tage / 3 Tage / 7 Tage / Nie`) im Bereich **„✓ Geschaut“** voll abspielbar & wiederherstellbar, bevor sie automatisch (inkl. Thumbnail) gelöscht werden.
+
+---
 
 ## Installation
 
-1. Fertige `.apk` aus den **GitHub Releases** herunterladen und auf Android installieren.
-2. Beim ersten Start **„Zugriff auf alle Dateien“** erlauben.
+1. Die neueste `OfflineMedia-v*.apk` aus den [**GitHub Releases**](../../releases) herunterladen und auf Android installieren (*„Installation aus unbekannten Quellen“* erlauben).
+2. Beim ersten Start **„Zugriff auf alle Dateien“** erlauben, damit OfflineMedia die lokalen Medienordner lesen (und abgelaufene geschaute Videos aufräumen) kann.
+
+---
+
+## Syncthing-Setup (Laptop / Server ↔ Android)
+
+OfflineMedia scannt diese Standardordner auf dem internen Speicher des Smartphones:
+
+| Inhalt | Ordner auf Android | Beispiel auf Laptop / Server | Syncthing-Modus |
+| :--- | :--- | :--- | :--- |
+| **Videos** | `/storage/emulated/0/Movies/YouTube` | `~/Medien/YouTube` | **Senden & Empfangen** |
+| **Podcasts** | `/storage/emulated/0/Music/Podcasts` | `~/Medien/Podcasts` | **Senden & Empfangen** |
+| **Hörspiele / Hörbücher** | `/storage/emulated/0/Music/Hoerbuecher` | `~/Medien/Hoerbuecher` | **Senden & Empfangen** |
+| **Bücher / Mangas** | `/storage/emulated/0/Documents/Buecher` | `~/Medien/Buecher` | **Nur Empfangen** *(empfohlen)* |
+
+### Warum „Senden & Empfangen“ bei Videos & Audio?
+1. **Automatisches Aufräumen:** Wenn OfflineMedia ein geschautes Video nach der gewählten Frist (z. B. 2–3 Tage) auf dem Handy löscht, löscht Syncthing es automatisch auch auf dem Laptop/Server.
+2. **YouTube-Rückkanal:** Die kleine Datei `.offlinemedia-events.json` wird automatisch vom Handy zurück auf den Laptop/Server synchronisiert.
+
+### Empfohlene `.stignore`-Vorlage (für `~/Medien/YouTube/.stignore`)
+Damit temporäre Downloader-Dateien, Jellyfin-Metadaten oder Cache-Ordner nicht unnötig aufs Handy kopiert werden, lege folgende `.stignore` in deinem Video-Ordner auf dem Server/Laptop an:
+
+```gitignore
+# Temporäre MeTube-/yt-dlp-Dateien & Server-Metadaten nicht aufs Handy syncen
+.tmp
+.metube
+.trash
+.downloaded-ids.txt
+.watched-ids.json
+.southpark-queue.json
+*.part
+*.ytdl
+*.trickplay
+*.nfo
+```
+
+> **Wichtig:** `.offlinemedia-events.json` gehört **nicht** in die `.stignore`, damit deine Bewertungen & Geschaut-Events zurück auf den Laptop synchronisiert werden können.
+
+### Galerie sauber halten (`.nomedia`)
+Lege eine leere Datei namens `.nomedia` in `Movies/YouTube` (und optional `Music/Podcasts` / `Music/Hoerbuecher`), damit die `.jpg`-Thumbnails nicht in deiner normalen Android-Fotogalerie auftauchen.
+
+---
 
 ## Selbst bauen
 
-Voraussetzungen: JDK 17 + Android SDK (API 36).
+Voraussetzungen: **JDK 17** und **Android SDK** (API 36).
 
 ```bash
+git clone https://github.com/liebjohann-netizen/offlinemedia.git
+cd offlinemedia
 echo "sdk.dir=$HOME/android-sdk" > local.properties
 ./gradlew assembleDebug
+```
+
+Die fertige APK liegt anschließend unter `app/build/outputs/apk/debug/app-debug.apk` und lässt sich direkt per ADB installieren:
+
+```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+---
+
+## Lizenz
+
+Veröffentlicht unter der [MIT License](LICENSE).
