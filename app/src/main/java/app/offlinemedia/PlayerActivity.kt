@@ -80,6 +80,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.ContentCopy
@@ -96,6 +97,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -2682,6 +2684,28 @@ private fun EndscreenOverlay(
                 )
 
                 if (canReplay) {
+                    val endCtx = LocalContext.current
+                    var keptOnEnd by remember(meta.relativePath) { mutableStateOf(VideoStore.isKept(endCtx, meta.relativePath)) }
+                    OutlinedButton(
+                        onClick = {
+                            keptOnEnd = VideoStore.toggleKept(endCtx, meta.relativePath, File(meta.filePath))
+                            Toast.makeText(
+                                endCtx,
+                                if (keptOnEnd) "Dauerhaft behalten (nie löschen)" else "Behalten aufgehoben",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (keptOnEnd) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = "Behalten",
+                            tint = MinimalColors.TextPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (keptOnEnd) "Behalten ✓" else "Behalten", color = MinimalColors.TextPrimary, fontSize = 12.sp)
+                    }
                     OutlinedButton(
                         onClick = onReplay,
                         shape = RoundedCornerShape(8.dp)

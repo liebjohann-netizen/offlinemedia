@@ -48,6 +48,7 @@ data class VideoItem(
     val watchedAt: Long, // 0L = unwatched, >0L = timestamp when marked as watched
     val rating: VideoRating = VideoRating.NONE,
     val youtubeId: String? = null,
+    val isKept: Boolean = false,
 ) {
     val isWatched: Boolean get() = watchedAt > 0L
 
@@ -293,6 +294,24 @@ object VideoStore {
     fun isWatched(context: Context, key: String): Boolean =
         getWatchedAt(context, key) > 0L
 
+    fun isKept(context: Context, key: String): Boolean =
+        prefs(context).getBoolean("keep_$key", false)
+
+    fun setKept(context: Context, key: String, kept: Boolean, file: File? = null) {
+        val e = prefs(context).edit().putBoolean("keep_$key", kept)
+        if (kept) {
+            e.remove("watched_$key")
+            file?.let { extractYoutubeId(it) }?.let { removeYouTubeEvent(it) }
+        }
+        e.apply()
+    }
+
+    fun toggleKept(context: Context, key: String, file: File? = null): Boolean {
+        val next = !isKept(context, key)
+        setKept(context, key, next, file)
+        return next
+    }
+
     fun getRating(context: Context, key: String): VideoRating =
         VideoRating.fromWire(prefs(context).getString("rating_$key", ""))
 
@@ -367,8 +386,9 @@ object VideoStore {
             )
         }
 
+        val kept = isKept(context, key)
         val delayHours = getDeleteDelayHours(context)
-        val deleted = if (delayHours == 0) {
+        val deleted = if (delayHours == 0 && !kept) {
             deleteVideoAndSidecars(context, file, key)
             true
         } else {
@@ -508,7 +528,7 @@ object VideoStore {
         val all = scanVideos(context)
         var deletedCount = 0
         for (item in all) {
-            if (item.isWatched && item.watchedAt <= cutoffMs) {
+            if (item.isWatched && !item.isKept && item.watchedAt <= cutoffMs) {
                 if (deleteVideoAndSidecars(context, item.file, item.relativePath)) {
                     deletedCount++
                 }
@@ -521,7 +541,7 @@ object VideoStore {
         val all = scanVideos(context)
         var deletedCount = 0
         for (item in all) {
-            if (item.isWatched) {
+            if (item.isWatched && !item.isKept) {
                 if (deleteVideoAndSidecars(context, item.file, item.relativePath)) {
                     deletedCount++
                 }
@@ -530,7 +550,8 @@ object VideoStore {
         return deletedCount
     }
 
-    fun remainingDeleteText(context: Context, watchedAt: Long): String {
+    fun remainingDeleteText(context: Context, watchedAt: Long, isKept: Boolean = false): String {
+        if (isKept) return "Behalten (nie löschen)"
         val delayHours = getDeleteDelayHours(context)
         if (delayHours < 0) return "Geschaut (bleibt gespeichert)"
         if (delayHours == 0) return "Wird sofort gelöscht"
@@ -654,6 +675,7 @@ object VideoStore {
                                 watchedAt = p.getLong("watched_$rel", 0L),
                                 rating = VideoRating.fromWire(p.getString("rating_$rel", "")),
                                 youtubeId = extractYoutubeId(f),
+                                isKept = p.getBoolean("keep_$rel", false),
                             )
                         )
                     }

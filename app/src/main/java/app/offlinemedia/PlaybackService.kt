@@ -130,7 +130,12 @@ class PlaybackService : MediaSessionService() {
                         sleepTimerSelectedMinutes = 0
                     }
                     val file = File(meta.filePath)
-                    VideoStore.markWatched(applicationContext, file, meta.relativePath, meta.title)
+                    if (VideoStore.isKept(applicationContext, meta.relativePath)) {
+                        // Kept videos (e.g. music/karaoke) stay in the library ready to replay
+                        VideoStore.saveProgress(applicationContext, meta.relativePath, 0L, exo.duration.coerceAtLeast(0L))
+                    } else {
+                        VideoStore.markWatched(applicationContext, file, meta.relativePath, meta.title)
+                    }
                     // Clear active meta so the bottom mini-player disappears automatically once finished
                     currentMeta = null
                 }
@@ -145,7 +150,7 @@ class PlaybackService : MediaSessionService() {
                     val pct = (pos.toDouble() / dur.toDouble()) * 100.0
                     // When paused in background past threshold, auto-mark watched & dismiss mini-player.
                     // While PlayerActivity is in foreground, PlayerActivity shows the Netflix-style end button instead.
-                    if (!isPlayerActivityForeground && dur > 10_000L && threshold < 100 && pct >= threshold) {
+                    if (!isPlayerActivityForeground && dur > 10_000L && threshold < 100 && pct >= threshold && !VideoStore.isKept(applicationContext, meta.relativePath)) {
                         VideoStore.markWatched(applicationContext, File(meta.filePath), meta.relativePath, meta.title)
                         currentMeta = null
                     } else {

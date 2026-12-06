@@ -1,6 +1,7 @@
 package app.offlinemedia
 
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.runtime.produceState
 import androidx.compose.material.icons.outlined.Delete
 import androidx.activity.compose.BackHandler
@@ -1096,6 +1097,7 @@ private fun QuickGuideDialog(onDismiss: () -> Unit) {
             "PDF-Textmodus" to "Oben im PDF-Viewer auf „Text“ tippen, um PDFs wie ein E-Book fließend zu lesen.",
             "E-Book-Reader" to "Mitte tippen für „Aa“ (4 Schriften, Kursiv-Schalter, Themen). Lautstärketasten blättern mit.",
             "Zufall & Vorrats-Alarm" to "Ganz oben „Zufälliges Video abspielen“. In den Einstellungen lässt sich eine Warnung aktivieren, wenn dein Videovorrat knapp wird.",
+            "Behalten (Nie löschen)" to "Tippe bei Musik, Karaoke oder Favoriten auf das Lesezeichen-Symbol – dann bleibt das Video dauerhaft im Ordner und wird nie automatisch gelöscht.",
         )
     }
     AlertDialog(
@@ -1501,7 +1503,7 @@ private fun MediaListPane(
                     MediaCard(
                         item = item,
                         watchedNote = if (item.isWatched) {
-                            VideoStore.remainingDeleteText(context, item.watchedAt)
+                            VideoStore.remainingDeleteText(context, item.watchedAt, item.isKept)
                         } else {
                             null
                         },
@@ -1516,6 +1518,17 @@ private fun MediaListPane(
                                 syncIfWatched = true,
                             )
                             onReload()
+                        },
+                        onToggleKept = {
+                            val nowKept = VideoStore.toggleKept(context, item.relativePath, item.file)
+                            onReload()
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(
+                                    if (nowKept) "„${item.title}“ wird dauerhaft behalten (nie löschen)"
+                                    else "„${item.title}“: Behalten aufgehoben"
+                                )
+                            }
                         },
                         onToggleWatched = {
                             if (item.isWatched) {
@@ -2618,6 +2631,7 @@ private fun MediaCard(
     watchedNote: String?,
     onClick: () -> Unit,
     onSelectRating: (VideoRating) -> Unit,
+    onToggleKept: () -> Unit,
     onToggleWatched: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2747,6 +2761,8 @@ private fun MediaCard(
             ) {
                 val detail = when {
                     watchedNote != null -> watchedNote
+                    item.isKept && item.isInProgress -> "Behalten · Weiter bei ${VideoStore.formatDuration(item.positionMs)}"
+                    item.isKept -> "Behalten · ${VideoStore.formatSize(item.sizeBytes)}"
                     item.isInProgress -> "Weiter bei ${VideoStore.formatDuration(item.positionMs)}"
                     else -> VideoStore.formatSize(item.sizeBytes)
                 }
@@ -2775,6 +2791,27 @@ private fun MediaCard(
                         selectedRating = item.rating,
                         onSelect = onSelectRating
                     )
+
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (item.isKept) MinimalColors.PillActiveBg else MinimalColors.SurfaceElevated)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (item.isKept) MinimalColors.PillActiveBg else MinimalColors.Hairline,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable(onClick = onToggleKept),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (item.isKept) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = if (item.isKept) "Behalten aufheben" else "Dauerhaft behalten (nie löschen)",
+                            tint = if (item.isKept) MinimalColors.PillActiveFg else MinimalColors.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
