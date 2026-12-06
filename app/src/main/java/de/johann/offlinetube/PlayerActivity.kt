@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1532,7 +1533,7 @@ private fun PlayerScreen(
             }
         }
 
-        // 12. Bottom Control Bar (Time, Clean Monochrome Segmented Rating, Crisp Monochrome Seekbar)
+        // 12. Bottom Control Bar (Time + Clean Seekbar; rating lives cleanly in Feed & Endscreen)
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -1550,28 +1551,13 @@ private fun PlayerScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val displayPos = if (isScrubbing) scrubPositionMs else positionMs
-                    Text(
-                        text = "${VideoStore.formatDuration(displayPos).ifEmpty { "0:00" }} / ${VideoStore.formatDuration(durationMs).ifEmpty { "0:00" }}",
-                        color = Color(0xDDFFFFFF),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal
-                    )
-
-                    CompactRatingSegmentedControl(
-                        selectedRating = currentRating,
-                        onSelect = {
-                            interactionNonce++
-                            onSelectRating(it)
-                        },
-                        transparentBackdrop = true
-                    )
-                }
+                val displayPos = if (isScrubbing) scrubPositionMs else positionMs
+                Text(
+                    text = "${VideoStore.formatDuration(displayPos).ifEmpty { "0:00" }} / ${VideoStore.formatDuration(durationMs).ifEmpty { "0:00" }}",
+                    color = Color(0xDDFFFFFF),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal
+                )
 
                 val safeDuration = durationMs.coerceAtLeast(1L)
                 val sliderVal = (if (isScrubbing) scrubPositionMs else positionMs)
@@ -1591,8 +1577,8 @@ private fun PlayerScreen(
                         interactionNonce++
                     },
                     colors = SliderDefaults.colors(
-                        thumbColor = MinimalColors.TextPrimary,
-                        activeTrackColor = MinimalColors.TextPrimary,
+                        thumbColor = MinimalColors.ProgressRed,
+                        activeTrackColor = MinimalColors.ProgressRed,
                         inactiveTrackColor = Color(0x38FFFFFF)
                     ),
                     modifier = Modifier.fillMaxWidth()
@@ -1802,6 +1788,7 @@ private fun EndscreenOverlay(
             .fillMaxSize()
             .background(Color(0xF20A0A0C))
             .statusBarsPadding()
+            .displayCutoutPadding()
             .navigationBarsPadding()
     ) {
         val isLandscape = maxWidth > maxHeight
@@ -1810,8 +1797,13 @@ private fun EndscreenOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = if (isLandscape) 18.dp else 36.dp,
+                    bottom = 20.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             // Top bar: Status + Replay + Close
             Row(

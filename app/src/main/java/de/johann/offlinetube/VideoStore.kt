@@ -417,6 +417,28 @@ object VideoStore {
             .trim()
     }
 
+    /**
+     * Lightweight offline classifier used ONLY for loose videos directly in Movies/YouTube
+     * (videos already inside a subfolder always keep their real folder name).
+     */
+    fun classifyVideoTitle(title: String): String {
+        val t = " ${title.lowercase()} "
+        fun hasAny(vararg words: String) = words.any { t.contains(it) }
+        return when {
+            hasAny("south park") -> "South Park"
+            hasAny("anime", "manga", "kurzfilm", "short film", "animation", "ghibli", "naruto", "one piece") -> "Anime & Kurzfilme"
+            hasAny("minecraft", "elden ring", "gaming", "speedrun", "bossfight", "gameplay", "esport", "nintendo", "playstation", "zelda", "fortnite", "valorant", "videospiel", "clash") -> "Gaming"
+            hasAny("jazz", "lofi", "lo-fi", "album", "playlist", "soundtrack", "live session", "concert", "konzert", "piano", "guitar", "beats") -> "Musik"
+            hasAny("dopamin", "habit", "gewohnheit", "productiv", "produktiv", "kaizen", "mindset", "disciplin", "disziplin", "focus", "fokus", "self-help", "self improvement", "procrastin", "motivation", "psycholog", "philosoph", "stoic", "stoiz") -> "Self-Help"
+            hasAny("klima", "climate", "umwelt", "energiewende", "solar", "ocean", "ozean", "forest", "wald", "rewilding", "ecosystem", "ökosystem", "naturschutz", "planet wild", "ecosia", "plastic", "plastik", "co2", "asbest") -> "Umwelt"
+            hasAny("gehirn", "brain", "gesundheit", "health", "medizin", "biolog", "physik", "physics", "universum", "universe", "quantum", "quanten", "evolution", "dna", "kurzgesagt", "schlaf", "sleep", "ernährung", "nutrition", "körper", "chemie", "chemical", "battery", "batterie", "wissenschaft", "science") -> "Wissenschaft"
+            hasAny(" ki ", " ai ", "chatgpt", "openai", "claude", "llm", "robot", "programm", "coding", "linux", "docker", "server", "hardware", "chip", "gpu", "nvidia", "apple", "android", "software", "tech", "algorithm", "hack", "cyber", "elektronik") -> "Technik & KI"
+            hasAny("wirtschaft", "finanz", "aktien", "etf", "geld", "money", "economy", "economic", "inflation", "bank", "kapital", "startup", "business", "invest") -> "Wirtschaft"
+            hasAny("geschichte", "history", "krieg", "war", "politik", "politic", "empire", "reich", "mittelalter", "antike", "jahrhundert", "staat", "demokratie", "diktat", "todesstrafe", "gefängnis", "prison") -> "Geschichte & Politik"
+            else -> "Dokus"
+        }
+    }
+
     fun findThumbnailFor(mediaFile: File): File? {
         val parent = mediaFile.parentFile ?: return null
         val stem = mediaFile.nameWithoutExtension
@@ -465,14 +487,23 @@ object VideoStore {
                         } else {
                             "$fallbackFolder/${f.relativeTo(root).path}"
                         }
-                        val folder = if (f.parentFile == root) fallbackFolder else f.parentFile?.name ?: fallbackFolder
+                        val title = cleanTitle(f.nameWithoutExtension)
+                        val folder = if (f.parentFile == root) {
+                            if (kind == MediaKind.VIDEO && rootPath == YOUTUBE_ROOT_PATH) {
+                                classifyVideoTitle(title)
+                            } else {
+                                fallbackFolder
+                            }
+                        } else {
+                            f.parentFile?.name ?: fallbackFolder
+                        }
 
                         result.add(
                             VideoItem(
                                 file = f,
                                 relativePath = rel,
                                 folder = folder,
-                                title = cleanTitle(f.nameWithoutExtension),
+                                title = title,
                                 thumbnailFile = findThumbnailFor(f),
                                 kind = kind,
                                 sizeBytes = f.length(),

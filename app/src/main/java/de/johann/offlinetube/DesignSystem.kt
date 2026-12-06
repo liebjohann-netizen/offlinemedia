@@ -50,6 +50,8 @@ object MinimalColors {
     val SubtleHighlight = Color(0x24FFFFFF)
     val SubtleBorder = Color(0x33FFFFFF)
     val SoftWhite = Color(0xE6FFFFFF)
+    // Restrained red exclusively for watched/playback progress bars so they stay clearly legible on dark thumbnails
+    val ProgressRed = Color(0xFFE53935)
 }
 
 fun ratingIcon(rating: VideoRating, filled: Boolean): ImageVector = when (rating) {

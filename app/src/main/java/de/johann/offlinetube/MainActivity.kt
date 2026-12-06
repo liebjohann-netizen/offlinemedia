@@ -32,6 +32,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -94,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -128,6 +133,7 @@ private enum class SortMode(val label: String) {
     RESUME_FIRST("Weiterschauen"),
     NEWEST("Neueste"),
     TITLE("A–Z"),
+    CATEGORIES("Kategorien"),
 }
 
 private const val BOOK_RECENT_SENTINEL = "__BOOK_RECENT__"
@@ -533,8 +539,28 @@ private fun OfflineMediaApp(
                     }
                     if (activeTab != MainTab.BOOKS) {
                         IconButton(onClick = {
+                            if (sortMode == SortMode.CATEGORIES) {
+                                sortMode = SortMode.RESUME_FIRST
+                            } else {
+                                if (activeTab == MainTab.VIDEOS) selectedVideoFolder = null
+                                if (activeTab == MainTab.AUDIO) selectedAudioFolder = null
+                                sortMode = SortMode.CATEGORIES
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = "Kategorien-Übersicht",
+                                tint = if (sortMode == SortMode.CATEGORIES) TextPrimary else TextSecondary
+                            )
+                        }
+                        IconButton(onClick = {
                             val modes = SortMode.entries
-                            sortMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
+                            val nextMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
+                            if (nextMode == SortMode.CATEGORIES) {
+                                if (activeTab == MainTab.VIDEOS) selectedVideoFolder = null
+                                if (activeTab == MainTab.AUDIO) selectedAudioFolder = null
+                            }
+                            sortMode = nextMode
                         }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Sort,
@@ -975,7 +1001,7 @@ private fun MediaListPane(
             searched
         } else {
             when (sortMode) {
-                SortMode.RESUME_FIRST -> searched.sortedWith(
+                SortMode.RESUME_FIRST, SortMode.CATEGORIES -> searched.sortedWith(
                     compareByDescending<VideoItem> { it.isInProgress }
                         .thenByDescending { if (it.isInProgress) it.lastWatchedAt else 0L }
                         .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
@@ -1092,7 +1118,59 @@ private fun MediaListPane(
             }
         }
 
-        if (displayed.isEmpty()) {
+        val showCategoryCubes = sortMode == SortMode.CATEGORIES &&
+            selectedFolder == null &&
+            searchQuery.isBlank() &&
+            items.isNotEmpty()
+
+        if (showCategoryCubes) {
+            val cubes = remember(unwatched, watched, folderCounts) {
+                buildList {
+                    for ((folder, count) in folderCounts) {
+                        val folderItems = unwatched.filter { it.folder == folder }
+                        val coverItem = folderItems.firstOrNull { it.thumbnailFile != null } ?: folderItems.firstOrNull()
+                        val inProgressCount = folderItems.count { it.isInProgress }
+                        add(
+                            CategoryCubeData(
+                                id = folder,
+                                title = folder,
+                                count = count,
+                                subtitle = if (inProgressCount > 0) "$count · $inProgressCount angefangen" else "$count",
+                                coverThumb = coverItem?.thumbnailFile,
+                                isWatchedBucket = false,
+                            )
+                        )
+                    }
+                    if (watched.isNotEmpty()) {
+                        add(
+                            CategoryCubeData(
+                                id = WATCHED_FILTER_SENTINEL,
+                                title = watchedLabel,
+                                count = watched.size,
+                                subtitle = "${watched.size} gespeichert",
+                                coverThumb = watched.firstOrNull { it.thumbnailFile != null }?.thumbnailFile,
+                                isWatchedBucket = true,
+                            )
+                        )
+                    }
+                }
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                gridItems(cubes, key = { it.id }) { cube ->
+                    CategoryCubeCard(
+                        cube = cube,
+                        onClick = { onSelectFolder(cube.id) }
+                    )
+                }
+            }
+        } else if (displayed.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
                 contentAlignment = Alignment.Center
@@ -1581,19 +1659,19 @@ private fun MiniNowPlayingBar(
             .fillMaxWidth()
             .background(MinimalColors.SurfaceElevated)
     ) {
-        // Minimalist thin white live progress hairline along top edge
+        // Crisp red playback progress hairline along top edge of mini-player
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.dp)
+                .height(2.5.dp)
                 .background(MinimalColors.Hairline)
         ) {
             if (progressFraction > 0.001f) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
-                        .height(2.dp)
-                        .background(TextPrimary)
+                        .height(2.5.dp)
+                        .background(MinimalColors.ProgressRed)
                 )
             }
         }
@@ -1665,6 +1743,93 @@ private fun MiniNowPlayingBar(
                     tint = TextSecondary
                 )
             }
+        }
+    }
+}
+
+private data class CategoryCubeData(
+    val id: String,
+    val title: String,
+    val count: Int,
+    val subtitle: String,
+    val coverThumb: File?,
+    val isWatchedBucket: Boolean,
+)
+
+@Composable
+private fun CategoryCubeCard(
+    cube: CategoryCubeData,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1.12f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardDark)
+            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        if (cube.coverThumb != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(cube.coverThumb)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = cube.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (cube.isWatchedBucket) 0.25f else 0.42f)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0x330A0A0C), Color(0xE60A0A0C))
+                    )
+                )
+        )
+
+        if (cube.isWatchedBucket) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .size(18.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = cube.title,
+                color = TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 19.sp
+            )
+            Text(
+                text = cube.subtitle,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1795,14 +1960,14 @@ private fun MediaCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color(0x38FFFFFF))
+                        .height(3.5.dp)
+                        .background(Color(0x40FFFFFF))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(item.progressFraction)
-                            .height(3.dp)
-                            .background(TextPrimary)
+                            .height(3.5.dp)
+                            .background(MinimalColors.ProgressRed)
                     )
                 }
             }
