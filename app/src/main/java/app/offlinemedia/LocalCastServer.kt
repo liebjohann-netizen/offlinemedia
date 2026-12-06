@@ -43,6 +43,14 @@ object LocalCastServer {
     private val cmdSeq = AtomicInteger(0)
     @Volatile private var lastCmd: String = ""
 
+    /** Last playback state reported by the browser for the current media (version-tagged). */
+    @Volatile var remotePosMs: Long = -1L
+        private set
+    @Volatile var remoteDurMs: Long = 0L
+        private set
+    @Volatile var remoteEnded: Boolean = false
+        private set
+
     private val lastClientSeenMs = AtomicLong(0L)
     @Volatile private var lastClientLabel: String = ""
 
@@ -99,7 +107,12 @@ object LocalCastServer {
         currentTitle = title
         currentIsAudio = isAudio
         startPositionSec = positionSec.coerceAtLeast(0L)
-        if (changed) mediaVersion.incrementAndGet()
+        if (changed) {
+            mediaVersion.incrementAndGet()
+            remotePosMs = -1L
+            remoteDurMs = 0L
+            remoteEnded = false
+        }
     }
 
     fun sendRemoteCommand(cmd: String) {
@@ -129,6 +142,7 @@ object LocalCastServer {
                 if (parts.size < 2) return
                 val method = parts[0].uppercase()
                 val rawPath = parts[1].substringBefore('?')
+                val query = parts[1].substringAfter('?', "")
 
                 var rangeHeader: String? = null
                 var userAgent = ""
@@ -150,7 +164,10 @@ object LocalCastServer {
                 val out = sock.getOutputStream()
                 when (rawPath) {
                     "/", "/index.html" -> servePlayerHtml(out)
-                    "/status" -> serveStatusJson(out)
+                    "/status" -> {
+                        readRemoteState(query)
+                        serveStatusJson(out)
+                    }
                     "/media" -> serveMediaFile(out, method == "HEAD", rangeHeader)
                     else -> sendSimple(out, "404 Not Found", "text/plain; charset=utf-8", "Not Found".toByteArray())
                 }
@@ -158,6 +175,19 @@ object LocalCastServer {
                 // Client disconnected mid-stream (normal on seek/close)
             }
         }
+    }
+
+    private fun readRemoteState(query: String) {
+        val q = query.split('&').mapNotNull {
+            val i = it.indexOf('=')
+            if (i > 0) it.substring(0, i) to it.substring(i + 1) else null
+        }.toMap()
+        // Ignore reports for a previous media item (browser not yet reloaded).
+        if (q["v"]?.toIntOrNull() != mediaVersion.get()) return
+        val pos = q["pos"]?.toDoubleOrNull() ?: return
+        remotePosMs = (pos * 1000).toLong().coerceAtLeast(0L)
+        q["dur"]?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }?.let { remoteDurMs = (it * 1000).toLong() }
+        if (q["ended"] == "1") remoteEnded = true
     }
 
     private fun serveStatusJson(out: OutputStream) {
@@ -212,9 +242,12 @@ object LocalCastServer {
                     soughtInitial = true;
                   }
                 });
-                setInterval(async () => {
+                async function poll() {
                   try {
-                    const r = await fetch('/status', {cache: 'no-store'});
+                    const q = 'v=' + curVersion + '&pos=' + (p.currentTime || 0).toFixed(1)
+                      + '&dur=' + (isFinite(p.duration) ? p.duration.toFixed(1) : 0)
+                      + '&ended=' + (p.ended ? 1 : 0);
+                    const r = await fetch('/status?' + q, {cache: 'no-store'});
                     const s = await r.json();
                     if (s.version !== curVersion) {
                       location.reload();
@@ -227,7 +260,9 @@ object LocalCastServer {
                       else if (s.cmd === 'fwd15') { p.currentTime = Math.min(p.duration || 1e9, p.currentTime + 15); }
                     }
                   } catch (e) {}
-                }, 900);
+                }
+                setInterval(poll, 900);
+                p.addEventListener('ended', poll);
               </script>
             </body>
             </html>

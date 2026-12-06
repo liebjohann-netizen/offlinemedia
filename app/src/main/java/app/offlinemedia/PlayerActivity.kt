@@ -297,6 +297,7 @@ class PlayerActivity : ComponentActivity() {
                         castActive = true
                         castUrl = LocalCastServer.getUrl()
                         castClientLabel = LocalCastServer.getClientLabel()
+                        syncRemoteProgress()
                     }
                     sleepTick++
                     delay(400L)
@@ -701,6 +702,25 @@ class PlayerActivity : ComponentActivity() {
         castUrl = url
         castClientLabel = LocalCastServer.getClientLabel()
         showCastOverlay = true
+    }
+
+    /** Mirror the browser's playback position on the phone; finished remotely → watched + Endscreen. */
+    private fun syncRemoteProgress() {
+        val meta = activeMeta ?: return
+        if (showEndscreen) return
+        if (LocalCastServer.remoteEnded) {
+            markWatchedAndShowEndscreen()
+            return
+        }
+        val pos = LocalCastServer.remotePosMs
+        if (pos < 0L) return
+        val mc = controller ?: return
+        if (mc.isPlaying) return // phone is playing itself, it wins
+        if (kotlin.math.abs(mc.currentPosition - pos) > 2_000L) {
+            mc.seekTo(pos)
+            positionMs = pos
+            VideoStore.saveProgress(this, meta.relativePath, pos, LocalCastServer.remoteDurMs.takeIf { it > 0L } ?: mc.duration)
+        }
     }
 
     private fun stopCasting() {
