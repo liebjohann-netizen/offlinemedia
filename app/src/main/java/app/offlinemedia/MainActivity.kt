@@ -2031,19 +2031,27 @@ private fun MediaCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val subtitle = when {
-                    watchedNote != null -> "${item.folder} · $watchedNote"
-                    item.isInProgress -> "${item.folder} · Weiter bei ${VideoStore.formatDuration(item.positionMs)}"
-                    else -> "${item.folder} · ${VideoStore.formatSize(item.sizeBytes)}"
+                val detail = when {
+                    watchedNote != null -> watchedNote
+                    item.isInProgress -> "Weiter bei ${VideoStore.formatDuration(item.positionMs)}"
+                    else -> VideoStore.formatSize(item.sizeBytes)
                 }
-                Text(
-                    text = subtitle,
-                    color = if (item.isInProgress) TextPrimary.copy(alpha = 0.78f) else TextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = item.folder,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = detail,
+                        color = if (item.isInProgress) TextPrimary.copy(alpha = 0.78f) else MinimalColors.TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

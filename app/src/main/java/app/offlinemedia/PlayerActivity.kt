@@ -1,5 +1,7 @@
 package app.offlinemedia
 
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.horizontalDrag
@@ -73,6 +75,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
@@ -351,12 +354,15 @@ class PlayerActivity : ComponentActivity() {
                 onBack = { finish() },
                 onEnterPip = { enterPipIfSupported() },
                 onCycleSpeed = { cycleSpeed() },
+                onSelectSpeed = { setSpeed(it) },
+                onSelectSkip = { secs ->
+                    if (secs < 0) { skipBackSeconds = -secs; VideoStore.setSkipBackSeconds(this, -secs) }
+                    else { skipForwardSeconds = secs; VideoStore.setSkipForwardSeconds(this, secs) }
+                },
                 onOpenSleepTimer = { showSleepDialog = true },
                 onSelectSleepMinutes = { mins ->
                     PlaybackService.setSleepTimerMinutes(mins)
                     sleepLabel = PlaybackService.getSleepTimerLabel()
-                    showSleepDialog = false
-                    hideSystemBars()
                     val toastText = when {
                         mins == 0 -> "Sleep-Timer aus"
                         mins < 0 -> "Sleep-Timer: Ende der Folge"
@@ -577,6 +583,12 @@ class PlayerActivity : ComponentActivity() {
         mc.play()
     }
 
+    private fun setSpeed(value: Float) {
+        currentSpeed = value
+        VideoStore.setPlaybackSpeed(this, value)
+        if (!isTemp2x) controller?.playbackParameters = PlaybackParameters(value)
+    }
+
     private fun cycleSpeed() {
         val idx = SPEED_OPTIONS.indexOfFirst { it == currentSpeed }.let { if (it < 0) 0 else it }
         val next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.size]
@@ -739,6 +751,8 @@ private fun PlayerScreen(
     onBack: () -> Unit,
     onEnterPip: () -> Unit,
     onCycleSpeed: () -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onSelectSkip: (Int) -> Unit,
     onOpenSleepTimer: () -> Unit,
     onSelectSleepMinutes: (Int) -> Unit,
     onDismissSleepDialog: () -> Unit,
@@ -1288,53 +1302,26 @@ private fun PlayerScreen(
                     }
                 }
 
-                // Speed cycle badge
+                // Status chips (only when something deviates from default)
                 val speedLabel = if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x24FFFFFF))
-                        .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
-                        .clickable {
-                            interactionNonce++
-                            onCycleSpeed()
+                if (speed != 1f || sleepLabel != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x24FFFFFF))
+                            .clickable {
+                                interactionNonce++
+                                onOpenSleepTimer()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (speed != 1f) Text(speedLabel, color = MinimalColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        if (sleepLabel != null) {
+                            Icon(Icons.Default.Bedtime, contentDescription = "Sleep-Timer", tint = MinimalColors.TextPrimary, modifier = Modifier.size(14.dp))
+                            Text(sleepLabel, color = MinimalColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = speedLabel,
-                        color = MinimalColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                // Sleep Timer button
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (sleepLabel != null) Color(0x28FFFFFF) else Color.Transparent)
-                        .clickable {
-                            interactionNonce++
-                            onOpenSleepTimer()
-                        }
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bedtime,
-                        contentDescription = "Sleep-Timer",
-                        tint = if (sleepLabel != null) MinimalColors.TextPrimary else Color(0xCCFFFFFF),
-                        modifier = Modifier.size(19.dp)
-                    )
-                    if (sleepLabel != null) {
-                        Text(
-                            text = sleepLabel,
-                            color = MinimalColors.TextPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
                     }
                 }
 
@@ -1351,11 +1338,11 @@ private fun PlayerScreen(
 
                 IconButton(onClick = {
                     interactionNonce++
-                    onRequestMarkWatched()
+                    onOpenSleepTimer()
                 }) {
                     Icon(
-                        imageVector = Icons.Default.CheckCircleOutline,
-                        contentDescription = "Als geschaut markieren",
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Wiedergabe-Einstellungen",
                         tint = MinimalColors.TextPrimary,
                         modifier = Modifier.size(21.dp)
                     )
@@ -1567,7 +1554,7 @@ private fun PlayerScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 val displayPos = if (isScrubbing) scrubPositionMs else positionMs
-                Text(
+                if (!isScrubbing) Text(
                     text = "${VideoStore.formatDuration(displayPos).ifEmpty { "0:00" }} / ${VideoStore.formatDuration(durationMs).ifEmpty { "0:00" }}",
                     color = Color(0xDDFFFFFF),
                     fontSize = 12.sp,
@@ -1622,50 +1609,65 @@ private fun PlayerScreen(
             }
         }
 
-        // 14. Sleep Timer Dialog
+        // 14. Playback settings (gear)
         if (showSleepDialog) {
+            @Composable
+            fun Chips(options: List<Pair<String, Boolean>>, onClick: (Int) -> Unit) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    options.forEachIndexed { i, (label, selected) ->
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onClick(i) },
+                            label = { Text(label, fontSize = 13.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MinimalColors.Surface,
+                                labelColor = MinimalColors.TextPrimary,
+                                selectedContainerColor = MinimalColors.PillActiveBg,
+                                selectedLabelColor = MinimalColors.PillActiveFg
+                            ),
+                            border = null
+                        )
+                    }
+                }
+            }
+            @Composable
+            fun Label(text: String) = Text(text, color = MinimalColors.TextMuted, fontSize = 12.sp)
+
             AlertDialog(
                 onDismissRequest = onDismissSleepDialog,
                 containerColor = MinimalColors.SurfaceElevated,
                 titleContentColor = MinimalColors.TextPrimary,
                 textContentColor = MinimalColors.TextSecondary,
-                title = { Text("Sleep-Timer", fontWeight = FontWeight.SemiBold) },
+                title = { Text("Wiedergabe", fontWeight = FontWeight.SemiBold) },
                 text = {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        listOf(
-                            0 to "Aus",
-                            15 to "15 Min",
-                            30 to "30 Min",
-                            45 to "45 Min",
-                            60 to "60 Min",
-                            -1 to "Ende der Folge"
-                        ).forEach { (mins, label) ->
-                            val isSelected = when {
+                        Label("Geschwindigkeit")
+                        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                        Chips(speeds.map { (if (it % 1f == 0f) "${it.toInt()}x" else "${it}x") to (it == speed) }) { onSelectSpeed(speeds[it]) }
+
+                        Label("Sleep-Timer")
+                        val sleeps = listOf(0 to "Aus", 15 to "15 Min", 30 to "30 Min", 45 to "45 Min", 60 to "60 Min", -1 to "Ende der Folge")
+                        Chips(sleeps.map { (mins, label) ->
+                            label to when {
                                 mins == 0 -> sleepLabel == null
                                 mins < 0 -> sleepLabel == "Ende"
                                 else -> false
                             }
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { onSelectSleepMinutes(mins) },
-                                label = { Text(label, fontSize = 13.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MinimalColors.Surface,
-                                    labelColor = MinimalColors.TextPrimary,
-                                    selectedContainerColor = MinimalColors.PillActiveBg,
-                                    selectedLabelColor = MinimalColors.PillActiveFg
-                                ),
-                                border = null
-                            )
-                        }
+                        }) { onSelectSleepMinutes(sleeps[it].first) }
+
+                        val skips = listOf(5, 10, 15, 30)
+                        Label("Zurückspringen")
+                        Chips(skips.map { "${it}s" to (it == skipBackSeconds) }) { onSelectSkip(-skips[it]) }
+                        Label("Vorspringen")
+                        Chips(skips.map { "${it}s" to (it == skipForwardSeconds) }) { onSelectSkip(skips[it]) }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = onDismissSleepDialog) {
-                        Text("Schließen", color = MinimalColors.TextPrimary)
+                        Text("Fertig", color = MinimalColors.TextPrimary)
                     }
                 }
             )
@@ -2200,18 +2202,20 @@ private fun ScrubPreview(filePath: String?, positionMs: Long, fraction: Float) {
             withContext(NonCancellable + Dispatchers.IO) { lock.withLock { r.release() } }
         }
     }
-    val second = positionMs / 1000
-    LaunchedEffect(retriever, second) {
+    val latestMs by rememberUpdatedState(positionMs)
+    LaunchedEffect(retriever) {
         val r = retriever ?: return@LaunchedEffect
-        delay(40) // skip frames while the finger moves fast
-        val bmp = withContext(Dispatchers.IO) {
-            lock.withLock {
-                runCatching {
-                    r.getScaledFrameAtTime(second * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
-                }.getOrNull()
+        // conflate (not collectLatest): let the running extraction finish, then jump to the newest position
+        snapshotFlow { latestMs / 1000 }.conflate().collect { second ->
+            val bmp = withContext(Dispatchers.IO) {
+                lock.withLock {
+                    runCatching {
+                        r.getScaledFrameAtTime(second * 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180)
+                    }.getOrNull()
+                }
             }
+            if (bmp != null) frame = bmp.asImageBitmap()
         }
-        if (bmp != null) frame = bmp.asImageBitmap()
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         val w = 168.dp

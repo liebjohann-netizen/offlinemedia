@@ -4,7 +4,7 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 
 ---
 
-## Features (v1.4)
+## Features (v1.6)
 
 ### Videoplayer – Gesten & Bedienung
 - **Pinch-to-Zoom & Verschieben:** Mit zwei Fingern stufenlos ins Video ranzoomen (`1x`–`4x`), Bild frei verschieben + 1-Tipp-Reset (`Reset`-Chip oder Doppel-Tipp in die Mitte).
@@ -21,7 +21,9 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 - **YouTube-Style Mini-Player:** Live-Mini-Player am unteren Rand mit Fortschrittsbalken, Play/Pause, Schließen und 1-Tipp zurück zum Vollbild — verschwindet automatisch, sobald das Video fertig geschaut wurde.
 
 ### Eingebauter E-Book-Reader
-- **EPUB direkt in der App lesen:** Blättern per Tipp an den Rand oder Wischen, Schriftgröße A−/A+, Leseposition wird pro Buch gemerkt. Komplett offline, ohne Netzwerkzugriff.
+- **EPUB direkt in der App lesen:** Blättern per Tipp an den Rand, Wischen oder Lautstärketasten; Inhaltsverzeichnis, Buchfortschritt mit Schieberegler, Leseposition pro Buch. Komplett offline, ohne Netzwerkzugriff.
+- **Lese-Einstellungen (Aa):** Farbschema (Dunkel, Schwarz, Sepia, Hell), Schriftgröße, Serif/Sans, Zeilenabstand, Ränder, Blocksatz, Helligkeit, Bildschirm anlassen.
+- **Wiedergabe-Einstellungen (Zahnrad im Player):** Geschwindigkeit, Sleep-Timer, Sprungzeiten.
 - **Schlanker Fortschrittsbalken mit Vorschaubild:** Beim Drücken oder Ziehen zeigt ein kleines Fenster das Bild an dieser Stelle.
 
 ### 3-Tab-Mediathek & Sichere Aufbewahrung
