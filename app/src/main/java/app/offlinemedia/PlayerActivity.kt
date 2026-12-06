@@ -209,6 +209,8 @@ class PlayerActivity : ComponentActivity() {
     private var castRemotePaused by mutableStateOf(false)
     private var castLastSavedPosMs = -1L
     private var castSeekIgnoreUntilMs = 0L
+    private var castPauseIgnoreUntilMs = 0L
+    private var awaitingCastRating by mutableStateOf(false)
     private var showMarkWatchedConfirm by mutableStateOf(false)
     private var sleepLabel by mutableStateOf<String?>(PlaybackService.getSleepTimerLabel())
     private var sleepSelectedMinutes by mutableIntStateOf(PlaybackService.getSleepTimerSelectedMinutes())
@@ -233,6 +235,12 @@ class PlayerActivity : ComponentActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
+            if (playing && (castActive || LocalCastServer.isRunning())) {
+                // Keep local ExoPlayer strictly paused while streaming to another device
+                controller?.pause()
+                isPlaying = false
+                return
+            }
             isPlaying = playing
             if (!playing && tempHoldSpeed != null) {
                 stopTempSpeed()
@@ -240,6 +248,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (castActive || LocalCastServer.isRunning()) return
             controller?.let { mc ->
                 if (mc.duration > 0L) durationMs = mc.duration
                 positionMs = mc.currentPosition.coerceAtLeast(0L)
@@ -314,17 +323,31 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            // Load suggestions whenever Endscreen opens or activeMeta changes
-            LaunchedEffect(showEndscreen, activeMeta?.relativePath) {
+            // Load suggestions whenever Endscreen opens, Cast is active, or activeMeta changes
+            LaunchedEffect(showEndscreen, castActive, activeMeta?.relativePath) {
                 val meta = activeMeta ?: return@LaunchedEffect
-                if (showEndscreen) {
-                    suggestions = withContext(Dispatchers.IO) {
+                if (showEndscreen || castActive) {
+                    val loaded = withContext(Dispatchers.IO) {
                         VideoStore.getSuggestions(
                             context = this@PlayerActivity,
                             currentRelativePath = meta.relativePath,
                             currentFolder = meta.folder,
                             isAudio = meta.isAudio,
                             limit = 4,
+                        )
+                    }
+                    suggestions = loaded
+                    if (LocalCastServer.isRunning()) {
+                        LocalCastServer.setSuggestions(
+                            loaded.map { item ->
+                                CastSuggestion(
+                                    relativePath = item.relativePath,
+                                    title = item.title,
+                                    folder = item.folder,
+                                    durationText = VideoStore.formatDuration(item.durationMs),
+                                    thumbnailPath = item.thumbnailFile?.absolutePath,
+                                )
+                            }
                         )
                     }
                 }
@@ -347,6 +370,7 @@ class PlayerActivity : ComponentActivity() {
                 castUrl = castUrl,
                 castClientLabel = castClientLabel,
                 castRemotePaused = castRemotePaused,
+                awaitingCastRating = awaitingCastRating,
                 showMarkWatchedConfirm = showMarkWatchedConfirm,
                 controlsVisible = controlsVisible && !isInPip && !showEndscreen,
                 isInPip = isInPip,
@@ -365,7 +389,7 @@ class PlayerActivity : ComponentActivity() {
                 onTogglePlayPause = {
                     if (castActive && LocalCastServer.isRunning()) {
                         castRemotePaused = !castRemotePaused
-                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 900L
+                        castPauseIgnoreUntilMs = System.currentTimeMillis() + 900L
                         LocalCastServer.sendRemoteCommand("toggle")
                     } else {
                         val mc = controller ?: return@PlayerScreen
@@ -480,18 +504,7 @@ class PlayerActivity : ComponentActivity() {
                     endPromptDismissed = true
                 },
                 onSelectRating = { rating ->
-                    val meta = activeMeta ?: return@PlayerScreen
-                    currentRating = rating
-                    scope.launch(Dispatchers.IO) {
-                        VideoStore.setRating(
-                            context = this@PlayerActivity,
-                            file = File(meta.filePath),
-                            key = meta.relativePath,
-                            title = meta.title,
-                            rating = rating,
-                            syncIfWatched = true,
-                        )
-                    }
+                    handleRatingSelected(rating)
                 },
                 onReplay = {
                     val meta = activeMeta ?: return@PlayerScreen
@@ -503,6 +516,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                     VideoStore.unmarkWatched(this, meta.relativePath, file)
                     showEndscreen = false
+                    awaitingCastRating = false
                     endPromptDismissed = false
                     controlsVisible = true
                     PlaybackService.currentMeta = meta
@@ -582,9 +596,14 @@ class PlayerActivity : ComponentActivity() {
             } ?: return@addListener
             controller = mc
             mc.addListener(playerListener)
-            isPlaying = mc.isPlaying
-            if (mc.duration > 0L) durationMs = mc.duration
-            positionMs = mc.currentPosition.coerceAtLeast(0L)
+            if (LocalCastServer.isRunning()) {
+                if (mc.isPlaying) mc.pause()
+                isPlaying = false
+            } else {
+                isPlaying = mc.isPlaying
+                if (mc.duration > 0L) durationMs = mc.duration
+                positionMs = mc.currentPosition.coerceAtLeast(0L)
+            }
             val meta = activeMeta ?: PlaybackService.currentMeta
             if (meta != null && !showEndscreen) {
                 activeMeta = meta
@@ -752,6 +771,10 @@ class PlayerActivity : ComponentActivity() {
         controller?.let { mc -> if (mc.isPlaying) mc.pause() }
         val posSec = (if (castActive) positionMs else (controller?.currentPosition ?: positionMs)).coerceAtLeast(0L) / 1000L
         val url = LocalCastServer.start(file, meta.title, meta.isAudio, posSec, speed = currentSpeed)
+        LocalCastServer.setRatingState(
+            awaiting = awaitingCastRating,
+            ratingWire = if (currentRating != VideoRating.NONE) currentRating.wireValue else "",
+        )
         castActive = LocalCastServer.isRunning()
         castUrl = url
         castClientLabel = LocalCastServer.getClientLabel()
@@ -759,22 +782,104 @@ class PlayerActivity : ComponentActivity() {
         showCastOverlay = true
     }
 
-    /** Sync remote browser state into the Cast Remote Panel without seeking/decoding on the phone. */
+    private fun handleRatingSelected(rating: VideoRating) {
+        val meta = activeMeta ?: return
+        currentRating = rating
+        val file = File(meta.filePath)
+        if (awaitingCastRating) {
+            awaitingCastRating = false
+            LocalCastServer.setRatingState(awaiting = false, ratingWire = rating.wireValue)
+            completeWatchedWithRating(meta, rating)
+        } else {
+            LocalCastServer.setRatingState(awaiting = false, ratingWire = rating.wireValue)
+            VideoStore.setRating(
+                context = this,
+                file = file,
+                key = meta.relativePath,
+                title = meta.title,
+                rating = rating,
+                syncIfWatched = true,
+            )
+        }
+    }
+
+    private fun openEndscreenForCastFinish() {
+        val meta = activeMeta ?: return
+        showSleepDialog = false
+        showCastOverlay = false
+        pausedForSettings = false
+        stopTempSpeed()
+        controller?.pause()
+        controller?.stop()
+        controller?.clearMediaItems()
+        PlaybackService.currentMeta = null
+        if (currentRating != VideoRating.NONE) {
+            // Already rated while watching in CastRemotePanel → mark watched / delete right away
+            awaitingCastRating = false
+            LocalCastServer.setRatingState(awaiting = false, ratingWire = currentRating.wireValue)
+            completeWatchedWithRating(meta, currentRating)
+        } else {
+            // Require rating first before marking watched / deleting the file
+            awaitingCastRating = true
+            LocalCastServer.setRatingState(awaiting = true, ratingWire = "")
+        }
+        showEndscreen = true
+        controlsVisible = false
+    }
+
+    private fun completeWatchedWithRating(meta: ActiveMediaMeta, rating: VideoRating) {
+        val deletedImmediately = VideoStore.markWatched(
+            context = this,
+            file = File(meta.filePath),
+            key = meta.relativePath,
+            title = meta.title,
+            rating = rating,
+        )
+        val delayHours = VideoStore.getDeleteDelayHours(this)
+        val msg = when {
+            deletedImmediately -> "„${meta.title}“ bewertet & gelöscht"
+            delayHours < 0 -> "„${meta.title}“ bewertet & als geschaut markiert"
+            else -> "„${meta.title}“ bewertet (Löschung in ${VideoStore.formatDeleteDelayPhrase(delayHours)})"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Sync remote browser state, ratings & next-video clicks without seeking/decoding on the phone. */
     private fun syncRemoteProgress() {
         val meta = activeMeta ?: return
+
+        // Handle finish / rating / next-video actions tapped directly on the streaming device
+        if (LocalCastServer.consumePendingFinishRequest() && !showEndscreen) {
+            openEndscreenForCastFinish()
+        }
+        LocalCastServer.consumePendingRating()?.let { wire ->
+            val chosen = VideoRating.fromWire(wire)
+            if (chosen != VideoRating.NONE) {
+                handleRatingSelected(chosen)
+            }
+        }
+        LocalCastServer.consumePendingNext()?.let { relPath ->
+            val target = suggestions.firstOrNull { it.relativePath == relPath }
+            if (target != null) {
+                playSuggestedItem(target)
+                return
+            }
+        }
+
         if (showEndscreen) return
         if (LocalCastServer.remoteEnded) {
-            markWatchedAndShowEndscreen()
+            openEndscreenForCastFinish()
             return
         }
-        if (System.currentTimeMillis() >= castSeekIgnoreUntilMs) {
+        val now = System.currentTimeMillis()
+        if (now >= castPauseIgnoreUntilMs) {
             castRemotePaused = LocalCastServer.remotePaused
         }
         val pos = LocalCastServer.remotePosMs
         if (pos < 0L) return
         val dur = LocalCastServer.remoteDurMs
         if (dur > 0L) durationMs = dur
-        if (System.currentTimeMillis() >= castSeekIgnoreUntilMs) {
+        if (now >= castSeekIgnoreUntilMs) {
             positionMs = pos
         }
         if (kotlin.math.abs(castLastSavedPosMs - pos) >= 2_000L) {
@@ -790,6 +895,7 @@ class PlayerActivity : ComponentActivity() {
         castUrl = null
         castClientLabel = ""
         castRemotePaused = false
+        awaitingCastRating = false
         castLastSavedPosMs = -1L
         showCastOverlay = false
         // Hand playback state back to local ExoPlayer (paused at current spot) so phone is ready if needed
@@ -863,35 +969,27 @@ class PlayerActivity : ComponentActivity() {
         PlaybackService.currentMeta = null
         val effectiveRating = if (currentRating != VideoRating.NONE) currentRating else VideoRating.NEUTRAL
         currentRating = effectiveRating
-        val deletedImmediately = VideoStore.markWatched(
-            context = this,
-            file = File(meta.filePath),
-            key = meta.relativePath,
-            title = meta.title,
-            rating = effectiveRating,
-        )
-        val delayHours = VideoStore.getDeleteDelayHours(this)
-        val msg = when {
-            deletedImmediately -> "„${meta.title}“ geschaut & gelöscht"
-            delayHours < 0 -> "„${meta.title}“ als geschaut markiert"
-            else -> "„${meta.title}“ als geschaut markiert (Löschung in ${VideoStore.formatDeleteDelayPhrase(delayHours)})"
-        }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        awaitingCastRating = false
+        LocalCastServer.setRatingState(awaiting = false, ratingWire = effectiveRating.wireValue)
+        completeWatchedWithRating(meta, effectiveRating)
         showEndscreen = true
         controlsVisible = false
     }
 
     private fun playSuggestedItem(nextItem: VideoItem) {
-        // Ensure previous video is marked as watched with its rating before switching
-        activeMeta?.let { prev ->
-            val prevFile = File(prev.filePath)
-            val effectiveRating = if (currentRating != VideoRating.NONE) currentRating else VideoRating.NEUTRAL
-            if (!VideoStore.isWatched(this, prev.relativePath) && prevFile.exists()) {
-                VideoStore.markWatched(this, prevFile, prev.relativePath, prev.title, effectiveRating)
-            } else {
-                VideoStore.setRating(this, prevFile, prev.relativePath, prev.title, effectiveRating, syncIfWatched = true)
+        // Only mark previous video watched/deleted if it wasn't awaiting an unsubmitted Cast rating
+        if (!awaitingCastRating) {
+            activeMeta?.let { prev ->
+                val prevFile = File(prev.filePath)
+                val effectiveRating = if (currentRating != VideoRating.NONE) currentRating else VideoRating.NEUTRAL
+                if (!VideoStore.isWatched(this, prev.relativePath) && prevFile.exists()) {
+                    VideoStore.markWatched(this, prevFile, prev.relativePath, prev.title, effectiveRating)
+                } else {
+                    VideoStore.setRating(this, prevFile, prev.relativePath, prev.title, effectiveRating, syncIfWatched = true)
+                }
             }
         }
+        awaitingCastRating = false
 
         val nextMeta = ActiveMediaMeta(
             filePath = nextItem.file.absolutePath,
@@ -996,6 +1094,7 @@ private fun PlayerScreen(
     castUrl: String?,
     castClientLabel: String,
     castRemotePaused: Boolean,
+    awaitingCastRating: Boolean,
     showMarkWatchedConfirm: Boolean,
     controlsVisible: Boolean,
     isInPip: Boolean,
@@ -1978,6 +2077,7 @@ private fun PlayerScreen(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 speed = speed,
+                currentRating = currentRating,
                 skipBackSeconds = skipBackSeconds,
                 skipForwardSeconds = skipForwardSeconds,
                 onBack = onBack,
@@ -1988,6 +2088,7 @@ private fun PlayerScreen(
                 onSeekTo = onSeekTo,
                 onSeekRelative = onSeekRelative,
                 onSelectSpeed = onSelectSpeed,
+                onSelectRating = onSelectRating,
                 onRequestMarkWatched = onRequestMarkWatched,
             )
         }
@@ -2003,6 +2104,7 @@ private fun PlayerScreen(
                 EndscreenOverlay(
                     meta = meta,
                     currentRating = currentRating,
+                    awaitingRating = awaitingCastRating,
                     suggestions = suggestions,
                     canReplay = File(meta.filePath).exists(),
                     isYouTubeVideo = VideoStore.extractYoutubeId(File(meta.filePath)) != null,
@@ -2408,6 +2510,7 @@ private fun CastRemotePanel(
     positionMs: Long,
     durationMs: Long,
     speed: Float,
+    currentRating: VideoRating,
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
     onBack: () -> Unit,
@@ -2418,6 +2521,7 @@ private fun CastRemotePanel(
     onSeekTo: (Long) -> Unit,
     onSeekRelative: (Long) -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onSelectRating: (VideoRating) -> Unit,
     onRequestMarkWatched: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2750,6 +2854,13 @@ private fun CastRemotePanel(
                             }
                         }
                     }
+
+                    // Rating selector right above "Als geschaut markieren"
+                    ExpandedRatingSegmentedControl(
+                        selectedRating = currentRating,
+                        onSelect = onSelectRating,
+                        allowUnselected = true,
+                    )
 
                     // Bottom action: Mark Watched (-> Endscreen + Next Videos) & optional QR shortcut
                     Row(
@@ -3283,6 +3394,7 @@ private fun VerticalMinimalRail(
 private fun EndscreenOverlay(
     meta: ActiveMediaMeta,
     currentRating: VideoRating,
+    awaitingRating: Boolean = false,
     suggestions: List<VideoItem>,
     canReplay: Boolean,
     isYouTubeVideo: Boolean,
@@ -3293,6 +3405,16 @@ private fun EndscreenOverlay(
 ) {
     val scope = rememberCoroutineScope()
     var ratingCardDismissed by remember(meta.relativePath) { mutableStateOf(false) }
+
+    // If rated from the streaming device while Endscreen is open, dismiss the rating card smoothly
+    var wasAwaiting by remember(meta.relativePath) { mutableStateOf(awaitingRating) }
+    LaunchedEffect(awaitingRating) {
+        if (wasAwaiting && !awaitingRating) {
+            delay(250L)
+            ratingCardDismissed = true
+        }
+        wasAwaiting = awaitingRating
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -3325,21 +3447,27 @@ private fun EndscreenOverlay(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
-                        .background(MinimalColors.SurfaceElevated)
-                        .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(7.dp))
+                        .background(if (awaitingRating) Color(0x26F0A020) else MinimalColors.SurfaceElevated)
+                        .border(
+                            0.75.dp,
+                            if (awaitingRating) Color(0x66F0A020) else MinimalColors.Hairline,
+                            RoundedCornerShape(7.dp),
+                        )
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        tint = MinimalColors.TextPrimary,
-                        modifier = Modifier.size(13.dp)
-                    )
+                    if (!awaitingRating) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = MinimalColors.TextPrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                     Text(
-                        text = if (meta.isAudio) "Gehört" else "Geschaut",
-                        color = MinimalColors.TextPrimary,
+                        text = if (awaitingRating) "Bitte bewerten" else if (meta.isAudio) "Gehört" else "Geschaut",
+                        color = if (awaitingRating) Color(0xFFF6C26B) else MinimalColors.TextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -3426,6 +3554,7 @@ private fun EndscreenOverlay(
 
                     ExpandedRatingSegmentedControl(
                         selectedRating = currentRating,
+                        allowUnselected = awaitingRating,
                         onSelect = { chosen ->
                             onSelectRating(chosen)
                             scope.launch {
@@ -3435,7 +3564,9 @@ private fun EndscreenOverlay(
                         }
                     )
 
-                    val syncNote = if (isYouTubeVideo) {
+                    val syncNote = if (awaitingRating) {
+                        "Erst nach deiner Bewertung wird das Video als geschaut markiert & gelöscht."
+                    } else if (isYouTubeVideo) {
                         when (currentRating) {
                             VideoRating.LIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Like"
                             VideoRating.DISLIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Dislike"

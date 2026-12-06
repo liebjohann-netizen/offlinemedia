@@ -15,14 +15,24 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+data class CastSuggestion(
+    val relativePath: String,
+    val title: String,
+    val folder: String,
+    val durationText: String,
+    val thumbnailPath: String?,
+)
+
 /**
  * Lightweight local Wi-Fi streaming server (HTTP with Range 206 support).
  * Lets any browser on the same Wi-Fi (Laptop, iPad, Phone, Smart-TV) watch or listen
- * to the currently playing local media file — zero cloud, zero DRM, instant seeking.
+ * to the currently playing local media file — zero cloud, zero DRM, instant seeking,
+ * bidirectional remote control, and in-browser Endscreen rating + next-video picker.
  */
 object LocalCastServer {
     private val pool = Executors.newCachedThreadPool()
@@ -45,7 +55,7 @@ object LocalCastServer {
     private val cmdSeq = AtomicInteger(0)
     @Volatile private var lastCmd: String = ""
 
-    /** Last playback state reported by the browser for the current media (version-tagged). */
+    /** Last playback state reported by the active browser tab for the current media. */
     @Volatile var remotePosMs: Long = -1L
         private set
     @Volatile var remoteDurMs: Long = 0L
@@ -56,6 +66,20 @@ object LocalCastServer {
         private set
     @Volatile var remoteSpeed: Float = 1.0f
         private set
+
+    // Active tab tracking so stale/background tabs cannot ping-pong remotePosMs
+    private val stateLock = Any()
+    private var activeClientId: String = ""
+    private var activeClientSeenMs: Long = 0L
+    private var activeClientPlaying: Boolean = false
+
+    // Bidirectional rating & next-video state (synced between phone & browser)
+    @Volatile private var awaitingRating: Boolean = false
+    @Volatile private var currentRatingWire: String = ""
+    @Volatile private var suggestions: List<CastSuggestion> = emptyList()
+    private var pendingRating: Pair<Int, String>? = null
+    private var pendingNextPath: Pair<Int, String>? = null
+    private var pendingFinishRequestVersion: Int = -1
 
     private val lastClientSeenMs = AtomicLong(0L)
     @Volatile private var lastClientLabel: String = ""
@@ -129,12 +153,49 @@ object LocalCastServer {
         targetSpeed = speed.coerceIn(0.25f, 3.0f)
         if (changed || forceReload) {
             mediaVersion.incrementAndGet()
-            remotePosMs = -1L
-            remoteDurMs = 0L
-            remoteEnded = false
-            remotePaused = false
-            remoteSpeed = targetSpeed
+            synchronized(stateLock) {
+                remotePosMs = -1L
+                remoteDurMs = 0L
+                remoteEnded = false
+                remotePaused = false
+                remoteSpeed = targetSpeed
+                awaitingRating = false
+                currentRatingWire = ""
+                pendingRating = null
+                pendingNextPath = null
+                pendingFinishRequestVersion = -1
+                activeClientId = ""
+                activeClientSeenMs = 0L
+                activeClientPlaying = false
+            }
         }
+    }
+
+    fun setSuggestions(list: List<CastSuggestion>) {
+        suggestions = list
+    }
+
+    fun setRatingState(awaiting: Boolean, ratingWire: String) {
+        awaitingRating = awaiting
+        currentRatingWire = ratingWire
+    }
+
+    fun consumePendingRating(): String? = synchronized(stateLock) {
+        val p = pendingRating ?: return@synchronized null
+        pendingRating = null
+        if (p.first == mediaVersion.get()) p.second else null
+    }
+
+    fun consumePendingNext(): String? = synchronized(stateLock) {
+        val p = pendingNextPath ?: return@synchronized null
+        pendingNextPath = null
+        if (p.first == mediaVersion.get()) p.second else null
+    }
+
+    fun consumePendingFinishRequest(): Boolean = synchronized(stateLock) {
+        val match = pendingFinishRequestVersion == mediaVersion.get()
+        pendingFinishRequestVersion = -1
+        match
     }
 
     fun sendRemoteCommand(cmd: String) {
@@ -158,6 +219,14 @@ object LocalCastServer {
         serverSocket = null
         lastClientSeenMs.set(0L)
         lastClientLabel = ""
+        synchronized(stateLock) {
+            activeClientId = ""
+            activeClientSeenMs = 0L
+            activeClientPlaying = false
+            pendingRating = null
+            pendingNextPath = null
+            pendingFinishRequestVersion = -1
+        }
     }
 
     private fun handleClient(socket: Socket) {
@@ -196,6 +265,19 @@ object LocalCastServer {
                         readRemoteState(query)
                         serveStatusJson(out)
                     }
+                    "/rate" -> {
+                        handleRemoteRate(query)
+                        serveStatusJson(out)
+                    }
+                    "/next" -> {
+                        handleRemoteNext(query)
+                        serveStatusJson(out)
+                    }
+                    "/finish" -> {
+                        handleRemoteFinish(query)
+                        serveStatusJson(out)
+                    }
+                    "/thumb" -> serveSuggestionThumb(out, query)
                     "/media" -> serveMediaFile(out, method == "HEAD", rangeHeader)
                     else -> sendSimple(out, "404 Not Found", "text/plain; charset=utf-8", "Not Found".toByteArray())
                 }
@@ -205,30 +287,128 @@ object LocalCastServer {
         }
     }
 
-    private fun readRemoteState(query: String) {
-        val q = query.split('&').mapNotNull {
+    private fun parseQuery(query: String): Map<String, String> =
+        query.split('&').mapNotNull {
             val i = it.indexOf('=')
-            if (i > 0) it.substring(0, i) to it.substring(i + 1) else null
+            if (i > 0) {
+                val k = it.substring(0, i)
+                val v = runCatching { URLDecoder.decode(it.substring(i + 1), "UTF-8") }.getOrDefault(it.substring(i + 1))
+                k to v
+            } else null
         }.toMap()
-        // Ignore reports for a previous media item (browser not yet reloaded).
-        if (q["v"]?.toIntOrNull() != mediaVersion.get()) return
+
+    private fun readRemoteState(query: String) {
+        val q = parseQuery(query)
+        val curVer = mediaVersion.get()
+        // Ignore reports for a previous media item (browser not yet switched).
+        if (q["v"]?.toIntOrNull() != curVer) return
         val pos = q["pos"]?.toDoubleOrNull() ?: return
-        remotePosMs = (pos * 1000).toLong().coerceAtLeast(0L)
-        q["dur"]?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }?.let { remoteDurMs = (it * 1000).toLong() }
-        if (q["ended"] == "1") remoteEnded = true
-        q["paused"]?.let { remotePaused = (it == "1") }
-        q["rate"]?.toFloatOrNull()?.takeIf { it in 0.25f..3.0f }?.let { remoteSpeed = it }
+        val paused = q["paused"] == "1"
+        val ended = q["ended"] == "1"
+        val cid = q["cid"] ?: ""
+        val now = System.currentTimeMillis()
+
+        synchronized(stateLock) {
+            val activeFresh = activeClientId.isNotEmpty() && (now - activeClientSeenMs) < 4_000L
+            val isSameClient = cid.isEmpty() || cid == activeClientId
+            val shouldAccept = when {
+                !activeFresh -> true
+                isSameClient -> true
+                ended -> true
+                !paused && activeClientPlaying -> true
+                !paused && !activeClientPlaying -> true
+                else -> false // Another paused background tab: ignore so timer never jumps back
+            }
+            if (!shouldAccept) return
+
+            if (cid.isNotEmpty()) {
+                activeClientId = cid
+                activeClientSeenMs = now
+                activeClientPlaying = !paused && !ended
+            }
+            remotePosMs = (pos * 1000).toLong().coerceAtLeast(0L)
+            q["dur"]?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }?.let {
+                remoteDurMs = (it * 1000).toLong()
+            }
+            if (ended) remoteEnded = true
+            q["paused"]?.let { remotePaused = paused }
+            q["rate"]?.toFloatOrNull()?.takeIf { it in 0.25f..3.0f }?.let { remoteSpeed = it }
+        }
+    }
+
+    private fun handleRemoteRate(query: String) {
+        val q = parseQuery(query)
+        val curVer = mediaVersion.get()
+        if (q["v"]?.toIntOrNull() != curVer) return
+        val rating = q["rating"]?.lowercase() ?: return
+        if (rating !in setOf("dislike", "neutral", "like")) return
+        synchronized(stateLock) {
+            currentRatingWire = rating
+            awaitingRating = false
+            pendingRating = curVer to rating
+        }
+    }
+
+    private fun handleRemoteNext(query: String) {
+        val q = parseQuery(query)
+        val curVer = mediaVersion.get()
+        if (q["v"]?.toIntOrNull() != curVer) return
+        val idx = q["i"]?.toIntOrNull() ?: return
+        val item = suggestions.getOrNull(idx) ?: return
+        synchronized(stateLock) {
+            pendingNextPath = curVer to item.relativePath
+        }
+    }
+
+    private fun handleRemoteFinish(query: String) {
+        val q = parseQuery(query)
+        val curVer = mediaVersion.get()
+        if (q["v"]?.toIntOrNull() != curVer) return
+        synchronized(stateLock) {
+            remoteEnded = true
+            remotePaused = true
+            awaitingRating = true
+            pendingFinishRequestVersion = curVer
+        }
+    }
+
+    private fun serveSuggestionThumb(out: OutputStream, query: String) {
+        val idx = parseQuery(query)["i"]?.toIntOrNull()
+        val path = idx?.let { suggestions.getOrNull(it)?.thumbnailPath }
+        val f = path?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+        if (f == null) {
+            sendSimple(out, "404 Not Found", "text/plain; charset=utf-8", ByteArray(0))
+            return
+        }
+        val mime = when (f.extension.lowercase()) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> "image/jpeg"
+        }
+        val bytes = runCatching { f.readBytes() }.getOrNull() ?: ByteArray(0)
+        sendSimple(out, "200 OK", mime, bytes)
+    }
+
+    private fun jsonEscape(s: String): String = s
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", " ")
+        .replace("\r", "")
+
+    private fun effectiveStartSec(): Long {
+        val pos = remotePosMs
+        return if (pos > 0L) pos / 1000L else startPositionSec
     }
 
     private fun serveStatusJson(out: OutputStream) {
-        val escapedTitle = currentTitle
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-        val escapedCmd = lastCmd
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-        val rateStr = String.format(java.util.Locale.US, "%.2f", targetSpeed)
-        val json = """{"version":${mediaVersion.get()},"title":"$escapedTitle","isAudio":$currentIsAudio,"startSec":$startPositionSec,"rate":$rateStr,"cmdSeq":${cmdSeq.get()},"cmd":"$escapedCmd"}"""
+        val escapedTitle = jsonEscape(currentTitle)
+        val escapedCmd = jsonEscape(lastCmd)
+        val rateStr = String.format(Locale.US, "%.2f", targetSpeed)
+        val suggJson = suggestions.mapIndexed { idx, s ->
+            val hasThumb = s.thumbnailPath?.let { File(it).exists() } == true
+            """{"i":$idx,"title":"${jsonEscape(s.title)}","folder":"${jsonEscape(s.folder)}","dur":"${jsonEscape(s.durationText)}","thumb":$hasThumb}"""
+        }.joinToString(",")
+        val json = """{"version":${mediaVersion.get()},"title":"$escapedTitle","isAudio":$currentIsAudio,"startSec":${effectiveStartSec()},"rate":$rateStr,"cmdSeq":${cmdSeq.get()},"cmd":"$escapedCmd","ended":$remoteEnded,"awaitingRating":$awaitingRating,"rating":"${jsonEscape(currentRatingWire)}","suggestions":[$suggJson]}"""
         sendSimple(out, "200 OK", "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
     }
 
@@ -240,6 +420,7 @@ object LocalCastServer {
         } else {
             """<video id="player" controls autoplay playsinline preload="metadata" src="/media?v=${mediaVersion.get()}"></video>"""
         }
+        val initialStart = effectiveStartSec()
         val html = """
             <!DOCTYPE html>
             <html lang="de">
@@ -250,52 +431,223 @@ object LocalCastServer {
               <style>
                 *{box-sizing:border-box}
                 body{margin:0;background:#0a0a0c;color:#f2f2f4;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column}
-                header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;background:#101013;border-bottom:1px solid #26262c}
-                .title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-                .badge{font-size:11px;color:#a1a1aa;background:#1b1b20;border:1px solid #26262c;padding:4px 9px;border-radius:99px;flex-shrink:0}
-                main{flex:1;display:flex;align-items:center;justify-content:center;padding:12px}
-                video{width:100%;max-width:1280px;max-height:calc(100vh - 88px);background:#000;border-radius:12px;outline:none}
+                header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;background:#101013;border-bottom:1px solid #26262c}
+                .title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+                .hactions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+                .badge{font-size:11px;color:#a1a1aa;background:#1b1b20;border:1px solid #26262c;padding:5px 10px;border-radius:99px}
+                .hbtn{font-size:12px;font-weight:600;color:#f2f2f4;background:#1b1b20;border:1px solid #32323a;padding:6px 12px;border-radius:8px;cursor:pointer}
+                .hbtn:hover{background:#26262e}
+                main{flex:1;display:flex;align-items:center;justify-content:center;padding:12px;position:relative}
+                video{width:100%;max-width:1280px;max-height:calc(100vh - 82px);background:#000;border-radius:12px;outline:none}
                 audio{width:100%;max-width:520px}
+                .endscreen{position:fixed;inset:0;background:rgba(10,10,12,0.95);z-index:20;overflow-y:auto;display:none;padding:20px 16px 32px}
+                .endscreen.open{display:flex;justify-content:center;align-items:flex-start}
+                .endbox{width:100%;max-width:760px;display:flex;flex-direction:column;gap:18px;margin-top:8px}
+                .endhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+                .endpill{font-size:12px;font-weight:600;padding:4px 10px;border-radius:8px;background:#1b1b20;border:1px solid #2e2e36;color:#d4d4d8}
+                .endpill.done{background:rgba(74,222,128,0.16);border-color:rgba(74,222,128,0.4);color:#86efac}
+                .endtitle{font-size:16px;font-weight:600;flex:1;min-width:180px}
+                .card{background:#141418;border:1px solid #26262c;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}
+                .card-label{font-size:12px;font-weight:600;color:#a1a1aa;text-transform:uppercase;letter-spacing:0.04em}
+                .rate-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+                .rate-btn{appearance:none;border:1px solid #2e2e36;background:#1b1b20;color:#f2f2f4;border-radius:12px;padding:14px 8px;font-size:15px;font-weight:600;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;transition:transform .08s,background .15s,border-color .15s}
+                .rate-btn:hover{background:#25252d;border-color:#444450}
+                .rate-btn:active{transform:scale(0.97)}
+                .rate-btn.active{background:#f2f2f4;color:#0a0a0c;border-color:#f2f2f4}
+                .rate-emoji{font-size:24px;line-height:1}
+                .rate-note{font-size:12px;color:#a1a1aa;line-height:1.4}
+                .sugg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+                .sugg-card{background:#141418;border:1px solid #26262c;border-radius:12px;overflow:hidden;cursor:pointer;text-align:left;padding:0;color:inherit;display:flex;flex-direction:column;transition:border-color .15s,transform .08s}
+                .sugg-card:hover{border-color:#52525e}
+                .sugg-card:active{transform:scale(0.98)}
+                .sugg-thumb{position:relative;aspect-ratio:16/9;background:#0a0a0c;width:100%;display:flex;align-items:center;justify-content:center;color:#71717a;font-size:24px}
+                .sugg-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+                .sugg-dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,0.78);color:#fff;font-size:11px;font-weight:600;padding:2px 6px;border-radius:4px}
+                .sugg-body{padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+                .sugg-title{font-size:13px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+                .sugg-folder{font-size:11px;color:#8a8a93}
               </style>
             </head>
             <body>
               <header>
                 <div class="title" id="title">$safeTitle</div>
-                <div class="badge">OfflineMedia · WLAN-Stream</div>
+                <div class="hactions">
+                  <button class="hbtn" id="btnFinish" type="button">Fertig &amp; Bewerten</button>
+                  <div class="badge">OfflineMedia</div>
+                </div>
               </header>
               <main>$mediaTag</main>
+
+              <div class="endscreen" id="endscreen">
+                <div class="endbox">
+                  <div class="endhead">
+                    <span class="endpill" id="endPill">Bewertung ausstehend</span>
+                    <div class="endtitle" id="endTitle">$safeTitle</div>
+                    <button class="hbtn" id="btnReplay" type="button">Nochmal</button>
+                  </div>
+
+                  <div class="card">
+                    <div class="card-label">Wie hat es dir gefallen?</div>
+                    <div class="rate-row">
+                      <button class="rate-btn" data-rating="dislike" type="button"><span class="rate-emoji">👎</span><span>Schlecht</span></button>
+                      <button class="rate-btn" data-rating="neutral" type="button"><span class="rate-emoji">😐</span><span>Mittel</span></button>
+                      <button class="rate-btn" data-rating="like" type="button"><span class="rate-emoji">👍</span><span>Gut</span></button>
+                    </div>
+                    <div class="rate-note" id="rateNote">Erst nach deiner Bewertung wird das Video als geschaut markiert &amp; gelöscht.</div>
+                  </div>
+
+                  <div id="suggWrap" style="display:none">
+                    <div class="card-label" style="margin-bottom:10px">Als Nächstes</div>
+                    <div class="sugg-grid" id="suggGrid"></div>
+                  </div>
+                </div>
+              </div>
+
               <script>
                 const p = document.getElementById('player');
-                let startSec = $startPositionSec;
-                let targetRate = ${String.format(java.util.Locale.US, "%.2f", targetSpeed)};
+                const endEl = document.getElementById('endscreen');
+                const endPill = document.getElementById('endPill');
+                const endTitle = document.getElementById('endTitle');
+                const rateNote = document.getElementById('rateNote');
+                const suggWrap = document.getElementById('suggWrap');
+                const suggGrid = document.getElementById('suggGrid');
+                const rateBtns = Array.from(document.querySelectorAll('.rate-btn'));
+
+                const cid = Math.random().toString(36).slice(2, 10);
+                let startSec = $initialStart;
+                let targetRate = ${String.format(Locale.US, "%.2f", targetSpeed)};
                 let curVersion = ${mediaVersion.get()};
                 let curIsAudio = $currentIsAudio;
                 let lastCmdSeq = ${cmdSeq.get()};
                 let soughtInitial = false;
                 let polling = false;
+                let lastSuggKey = '';
+                let localEnded = false;
+
                 function applyInitial() {
                   if (targetRate > 0) {
                     try { p.playbackRate = targetRate; } catch (e) {}
                   }
-                  if (!soughtInitial && startSec > 2 && p.duration && startSec < p.duration - 3) {
-                    p.currentTime = startSec;
+                  if (!soughtInitial) {
                     soughtInitial = true;
+                    if (startSec > 2 && p.duration && startSec < p.duration - 3) {
+                      p.currentTime = startSec;
+                    }
                   }
                 }
                 p.addEventListener('loadedmetadata', applyInitial);
                 p.addEventListener('play', () => {
+                  localEnded = false;
+                  endEl.classList.remove('open');
                   if (targetRate > 0 && Math.abs((p.playbackRate || 1) - targetRate) > 0.01) {
                     try { p.playbackRate = targetRate; } catch (e) {}
                   }
                 });
+
+                function exitVideoFullscreen() {
+                  try {
+                    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+                    else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+                    if (p.webkitDisplayingFullscreen && p.webkitExitFullscreen) p.webkitExitFullscreen();
+                  } catch (e) {}
+                }
+
+                function updateRatingUi(rating, awaiting) {
+                  rateBtns.forEach(b => b.classList.toggle('active', b.dataset.rating === rating));
+                  if (rating) {
+                    const labels = { like: 'Gut 👍', neutral: 'Mittel 😐', dislike: 'Schlecht 👎' };
+                    endPill.textContent = '✓ Bewertet · ' + (labels[rating] || rating);
+                    endPill.classList.add('done');
+                    rateNote.textContent = 'Bewertung gespeichert – Video wurde als geschaut markiert.';
+                  } else if (awaiting) {
+                    endPill.textContent = 'Bewertung ausstehend';
+                    endPill.classList.remove('done');
+                    rateNote.textContent = 'Erst nach deiner Bewertung wird das Video als geschaut markiert & gelöscht.';
+                  }
+                }
+
+                function renderSuggestions(list) {
+                  const key = curVersion + ':' + JSON.stringify(list || []);
+                  if (key === lastSuggKey) return;
+                  lastSuggKey = key;
+                  suggGrid.innerHTML = '';
+                  if (!list || !list.length) {
+                    suggWrap.style.display = 'none';
+                    return;
+                  }
+                  suggWrap.style.display = 'block';
+                  list.forEach(item => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'sugg-card';
+                    const thumbHtml = item.thumb
+                      ? '<img src="/thumb?v=' + curVersion + '&i=' + item.i + '" alt=""/>'
+                      : '▶';
+                    const durHtml = item.dur ? '<span class="sugg-dur">' + item.dur + '</span>' : '';
+                    btn.innerHTML =
+                      '<div class="sugg-thumb">' + thumbHtml + durHtml + '</div>' +
+                      '<div class="sugg-body">' +
+                        '<div class="sugg-title"></div>' +
+                        '<div class="sugg-folder"></div>' +
+                      '</div>';
+                    btn.querySelector('.sugg-title').textContent = item.title || '';
+                    btn.querySelector('.sugg-folder').textContent = item.folder || '';
+                    btn.addEventListener('click', () => {
+                      fetch('/next?v=' + curVersion + '&i=' + item.i, {cache: 'no-store'})
+                        .then(() => setTimeout(poll, 250))
+                        .catch(() => {});
+                    });
+                    suggGrid.appendChild(btn);
+                  });
+                }
+
+                function openEndscreen() {
+                  localEnded = true;
+                  exitVideoFullscreen();
+                  endEl.classList.add('open');
+                }
+
+                rateBtns.forEach(btn => {
+                  btn.addEventListener('click', () => {
+                    const r = btn.dataset.rating;
+                    updateRatingUi(r, false);
+                    fetch('/rate?v=' + curVersion + '&rating=' + encodeURIComponent(r), {cache: 'no-store'})
+                      .then(res => res.json())
+                      .then(s => { updateRatingUi(s.rating, s.awaitingRating); renderSuggestions(s.suggestions); })
+                      .catch(() => {});
+                  });
+                });
+
+                document.getElementById('btnFinish').addEventListener('click', () => {
+                  p.pause();
+                  openEndscreen();
+                  fetch('/finish?v=' + curVersion, {cache: 'no-store'})
+                    .then(res => res.json())
+                    .then(s => { updateRatingUi(s.rating, s.awaitingRating); renderSuggestions(s.suggestions); })
+                    .catch(() => {});
+                });
+
+                document.getElementById('btnReplay').addEventListener('click', () => {
+                  localEnded = false;
+                  endEl.classList.remove('open');
+                  p.currentTime = 0;
+                  p.play().catch(() => {});
+                });
+
+                p.addEventListener('ended', () => {
+                  openEndscreen();
+                  poll();
+                });
+
                 async function poll() {
                   if (polling) return;
                   polling = true;
                   try {
-                    const q = 'v=' + curVersion
+                    const q = 'cid=' + cid
+                      + '&v=' + curVersion
                       + '&pos=' + (p.currentTime || 0).toFixed(1)
                       + '&dur=' + (isFinite(p.duration) ? p.duration.toFixed(1) : 0)
-                      + '&ended=' + (p.ended ? 1 : 0)
+                      + '&ended=' + ((p.ended || localEnded) ? 1 : 0)
                       + '&paused=' + (p.paused ? 1 : 0)
                       + '&rate=' + (p.playbackRate || 1).toFixed(2);
                     const r = await fetch('/status?' + q, {cache: 'no-store'});
@@ -309,12 +661,22 @@ object LocalCastServer {
                       startSec = s.startSec || 0;
                       targetRate = s.rate || 1;
                       soughtInitial = false;
+                      localEnded = false;
+                      endEl.classList.remove('open');
                       document.getElementById('title').textContent = s.title || '';
+                      endTitle.textContent = s.title || '';
                       document.title = (s.title || 'OfflineMedia') + ' · OfflineMedia Cast';
+                      updateRatingUi('', false);
+                      renderSuggestions(s.suggestions);
                       p.src = '/media?v=' + curVersion;
                       p.load();
                       p.play().catch(() => {});
                       return;
+                    }
+                    renderSuggestions(s.suggestions);
+                    if (s.ended || s.awaitingRating || localEnded) {
+                      endEl.classList.add('open');
+                      updateRatingUi(s.rating, s.awaitingRating);
                     }
                     if (s.cmdSeq !== lastCmdSeq) {
                       lastCmdSeq = s.cmdSeq;
@@ -337,6 +699,8 @@ object LocalCastServer {
                           p.playbackRate = rate;
                         }
                       } else if (c === 'replay') {
+                        localEnded = false;
+                        endEl.classList.remove('open');
                         p.currentTime = 0;
                         p.play().catch(()=>{});
                       }
@@ -347,7 +711,7 @@ object LocalCastServer {
                   }
                 }
                 setInterval(poll, 500);
-                ['play', 'pause', 'seeked', 'ratechange', 'ended'].forEach(ev => p.addEventListener(ev, poll));
+                ['play', 'pause', 'seeked', 'ratechange'].forEach(ev => p.addEventListener(ev, poll));
               </script>
             </body>
             </html>

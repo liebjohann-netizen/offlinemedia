@@ -123,8 +123,9 @@ fun ExpandedRatingSegmentedControl(
     selectedRating: VideoRating,
     onSelect: (VideoRating) -> Unit,
     modifier: Modifier = Modifier,
+    allowUnselected: Boolean = false,
 ) {
-    val effective = if (selectedRating == VideoRating.NONE) VideoRating.NEUTRAL else selectedRating
+    val effective = if (selectedRating == VideoRating.NONE && !allowUnselected) VideoRating.NEUTRAL else selectedRating
     val options = listOf(VideoRating.DISLIKE, VideoRating.NEUTRAL, VideoRating.LIKE)
 
     Row(
