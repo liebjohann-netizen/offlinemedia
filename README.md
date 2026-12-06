@@ -4,7 +4,7 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 
 ---
 
-## Features (v1.3)
+## Features (v1.4)
 
 ### Videoplayer – Gesten & Bedienung
 - **Pinch-to-Zoom & Verschieben:** Mit zwei Fingern stufenlos ins Video ranzoomen (`1x`–`4x`), Bild frei verschieben + 1-Tipp-Reset (`Reset`-Chip oder Doppel-Tipp in die Mitte).
@@ -20,11 +20,15 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 - **YouTube-Algorithmus-Rückkanal (optional):** Für YouTube-Videos mit `[VideoID]` im Dateinamen schreibt OfflineMedia Status + Bewertung in `Movies/YouTube/.offlinemedia-events.json`. Zusammen mit Syncthing und einer passenden Browser-Extension werden Videos so automatisch auf YouTube als geschaut markiert, aus „Später ansehen“ entfernt und gelikt/dislikt.
 - **YouTube-Style Mini-Player:** Live-Mini-Player am unteren Rand mit Fortschrittsbalken, Play/Pause, Schließen und 1-Tipp zurück zum Vollbild — verschwindet automatisch, sobald das Video fertig geschaut wurde.
 
+### Eingebauter E-Book-Reader
+- **EPUB direkt in der App lesen:** Blättern per Tipp an den Rand oder Wischen, Schriftgröße A−/A+, Leseposition wird pro Buch gemerkt. Komplett offline, ohne Netzwerkzugriff.
+- **Schlanker Fortschrittsbalken mit Vorschaubild:** Beim Drücken oder Ziehen zeigt ein kleines Fenster das Bild an dieser Stelle.
+
 ### 3-Tab-Mediathek & Sichere Aufbewahrung
 - **Videos | Audio | Bücher:** Alle Offline-Medien sauber in einer App.
   - **Videos:** `.webm`, `.mp4`, `.mkv`, `.m4v`, `.mov` inkl. echter `<Dateiname>.jpg`-Thumbnails und Ordnern als Kategorie-Chips (z. B. `Dokus`, `Wissenschaft`, `South Park`).
   - **Audio:** `.mp3`, `.m4a`, `.m4b`, `.opus`, `.ogg`, `.flac`, `.wav`, `.aac` mit `cover.jpg` / `folder.jpg` und Hintergrund-Wiedergabe (`MediaSessionService` + Sperrbildschirm-Steuerung).
-  - **Bücher:** `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi` mit automatischer EPUB-Cover-Extraktion, Genre-Chips, DE/EN-Sprachfilter und 1-Tipp-Öffnen im installierten E-Book-Reader.
+  - **Bücher:** `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi` mit automatischer EPUB-Cover-Extraktion, Genre-Chips, DE/EN-Sprachfilter und EPUB-Lesen direkt in der App (PDF/CBZ im installierten Reader).
 - **Sicherheitsabfrage & „✓ Geschaut“-Ordner:** Optionaler Bestätigungsdialog beim ✓-Haken. Geschaute Inhalte bleiben je nach Einstellung (`Sofort / 2 Tage / 3 Tage / 7 Tage / Nie`) im Bereich **„✓ Geschaut“** voll abspielbar & wiederherstellbar, bevor sie automatisch (inkl. Thumbnail) gelöscht werden.
 
 ---
