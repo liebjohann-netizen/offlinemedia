@@ -2145,11 +2145,12 @@ private fun SuggestionRowCard(
 
 /** Slim YouTube-style seek bar: 3dp track, grows while dragging; tap or drag anywhere to scrub. */
 @Composable
-private fun ThinSeekBar(
+fun ThinSeekBar(
     fraction: Float,
     scrubbing: Boolean,
     onScrub: (Float) -> Unit,
     onScrubEnd: () -> Unit,
+    color: Color = MinimalColors.ProgressRed,
 ) {
     val track by animateDpAsState(if (scrubbing) 5.dp else 3.dp, label = "track")
     val thumb by animateDpAsState(if (scrubbing) 14.dp else 10.dp, label = "thumb")
@@ -2176,8 +2177,8 @@ private fun ThinSeekBar(
         val h = track.toPx()
         val r = CornerRadius(h / 2)
         drawRoundRect(Color(0x38FFFFFF), Offset(0f, cy - h / 2), Size(size.width, h), r)
-        drawRoundRect(MinimalColors.ProgressRed, Offset(0f, cy - h / 2), Size(size.width * fraction, h), r)
-        drawCircle(MinimalColors.ProgressRed, thumb.toPx() / 2, Offset(size.width * fraction, cy))
+        drawRoundRect(color, Offset(0f, cy - h / 2), Size(size.width * fraction, h), r)
+        drawCircle(color, thumb.toPx() / 2, Offset(size.width * fraction, cy))
     }
 }
 
