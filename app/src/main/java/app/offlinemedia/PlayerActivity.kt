@@ -60,6 +60,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1325,7 +1330,8 @@ private fun PlayerScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .displayCutoutPadding()
+                // only the top part of the cutout: a side notch in landscape would push the pill off-centre
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
                 .padding(top = 18.dp, start = 12.dp, end = 12.dp)
         ) {
             val spd = activeTempSpeed ?: 1.0f
@@ -1384,7 +1390,7 @@ private fun PlayerScreen(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = if (isFast) "← wischen" else "wischen →",
+                        text = "wischen",
                         color = Color(0x99FFFFFF),
                         fontSize = 11.sp,
                     )
