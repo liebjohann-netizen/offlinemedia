@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1783,6 +1784,9 @@ private fun EndscreenOverlay(
     onPlaySuggestion: (VideoItem) -> Unit,
     onClose: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var ratingCardDismissed by remember(meta.relativePath) { mutableStateOf(false) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -1869,42 +1873,54 @@ private fun EndscreenOverlay(
                 }
             }
 
-            // Clean Monochrome 3-Stage Rating Card: Dislike | Neutral | Like
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MinimalColors.SurfaceElevated)
-                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            // Clean Monochrome 3-Stage Rating Card: smoothly disappears once rated so "Als Nächstes" has full focus
+            AnimatedVisibility(
+                visible = !ratingCardDismissed,
+                enter = fadeIn(),
+                exit = fadeOut() + shrinkVertically()
             ) {
-                Text(
-                    text = "Bewertung",
-                    color = MinimalColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MinimalColors.SurfaceElevated)
+                        .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Bewertung",
+                        color = MinimalColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
 
-                ExpandedRatingSegmentedControl(
-                    selectedRating = currentRating,
-                    onSelect = onSelectRating
-                )
+                    ExpandedRatingSegmentedControl(
+                        selectedRating = currentRating,
+                        onSelect = { chosen ->
+                            onSelectRating(chosen)
+                            scope.launch {
+                                delay(220L)
+                                ratingCardDismissed = true
+                            }
+                        }
+                    )
 
-                val syncNote = if (isYouTubeVideo) {
-                    when (currentRating) {
-                        VideoRating.LIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Like"
-                        VideoRating.DISLIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Dislike"
-                        else -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen"
+                    val syncNote = if (isYouTubeVideo) {
+                        when (currentRating) {
+                            VideoRating.LIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Like"
+                            VideoRating.DISLIKE -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen, Dislike"
+                            else -> "YouTube-Sync: Geschaut, aus Später ansehen entfernen"
+                        }
+                    } else {
+                        "Gespeichert: ${currentRating.label}"
                     }
-                } else {
-                    "Gespeichert: ${currentRating.label}"
+                    Text(
+                        text = syncNote,
+                        color = MinimalColors.TextMuted,
+                        fontSize = 11.sp
+                    )
                 }
-                Text(
-                    text = syncNote,
-                    color = MinimalColors.TextMuted,
-                    fontSize = 11.sp
-                )
             }
 
             // "Als Nächstes" Suggestions

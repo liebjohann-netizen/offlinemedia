@@ -138,6 +138,7 @@ private enum class SortMode(val label: String) {
 
 private const val BOOK_RECENT_SENTINEL = "__BOOK_RECENT__"
 private const val BOOK_READ_SENTINEL = "__BOOK_READ__"
+private const val IN_PROGRESS_FILTER_SENTINEL = "__IN_PROGRESS__"
 private const val WATCHED_FILTER_SENTINEL = "__WATCHED__"
 
 private val BgDark = MinimalColors.Bg
@@ -939,18 +940,26 @@ private fun MediaListPane(
     var showDeleteAllWatchedConfirm by remember { mutableStateOf(false) }
 
     val unwatched = remember(items) { items.filter { !it.isWatched } }
+    val inProgress = remember(unwatched) {
+        unwatched.filter { it.isInProgress }.sortedByDescending { it.lastWatchedAt }
+    }
     val watched = remember(items) { items.filter { it.isWatched }.sortedByDescending { it.watchedAt } }
     val folderCounts = remember(unwatched) {
-        val grouped = unwatched.groupingBy { it.folder }.eachCount()
-        grouped.entries.sortedWith(
-            compareByDescending<Map.Entry<String, Int>> { it.key.equals("South Park", ignoreCase = true) }
+        unwatched.groupingBy { it.folder }.eachCount().entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.value }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.key }
         )
     }
 
-    LaunchedEffect(folderCounts, watched.size) {
+    LaunchedEffect(folderCounts, inProgress.size, watched.size) {
         val validFolders = folderCounts.map { it.key }.toSet()
-        if (selectedFolder != null && selectedFolder != WATCHED_FILTER_SENTINEL && selectedFolder !in validFolders) {
+        if (selectedFolder == IN_PROGRESS_FILTER_SENTINEL && inProgress.isEmpty()) {
+            onSelectFolder(null)
+        } else if (selectedFolder != null &&
+            selectedFolder != WATCHED_FILTER_SENTINEL &&
+            selectedFolder != IN_PROGRESS_FILTER_SENTINEL &&
+            selectedFolder !in validFolders
+        ) {
             onSelectFolder(null)
         }
     }
@@ -985,19 +994,21 @@ private fun MediaListPane(
     }
 
     val viewingWatched = selectedFolder == WATCHED_FILTER_SENTINEL
+    val viewingInProgress = selectedFolder == IN_PROGRESS_FILTER_SENTINEL
 
-    val displayed = remember(unwatched, watched, selectedFolder, searchQuery, sortMode) {
-        val pool = if (selectedFolder == WATCHED_FILTER_SENTINEL) {
-            watched
-        } else {
-            unwatched.filter { selectedFolder == null || it.folder == selectedFolder }
+    val displayed = remember(unwatched, inProgress, watched, selectedFolder, searchQuery, sortMode) {
+        val pool = when (selectedFolder) {
+            WATCHED_FILTER_SENTINEL -> watched
+            IN_PROGRESS_FILTER_SENTINEL -> inProgress
+            null -> unwatched
+            else -> unwatched.filter { it.folder == selectedFolder }
         }
         val searched = pool.filter { item ->
             searchQuery.isBlank() ||
                 item.title.contains(searchQuery, ignoreCase = true) ||
                 item.folder.contains(searchQuery, ignoreCase = true)
         }
-        if (selectedFolder == WATCHED_FILTER_SENTINEL) {
+        if (selectedFolder == WATCHED_FILTER_SENTINEL || selectedFolder == IN_PROGRESS_FILTER_SENTINEL) {
             searched
         } else {
             when (sortMode) {
@@ -1024,6 +1035,17 @@ private fun MediaListPane(
                         selected = selectedFolder == null,
                         onClick = { onSelectFolder(null) }
                     )
+                }
+                if (inProgress.isNotEmpty()) {
+                    item {
+                        CategoryChip(
+                            label = "Zuletzt (${inProgress.size})",
+                            selected = viewingInProgress,
+                            onClick = {
+                                onSelectFolder(if (viewingInProgress) null else IN_PROGRESS_FILTER_SENTINEL)
+                            }
+                        )
+                    }
                 }
                 items(folderCounts, key = { it.key }) { (folder, count) ->
                     CategoryChip(
@@ -1124,8 +1146,22 @@ private fun MediaListPane(
             items.isNotEmpty()
 
         if (showCategoryCubes) {
-            val cubes = remember(unwatched, watched, folderCounts) {
+            val cubes = remember(unwatched, inProgress, watched, folderCounts) {
                 buildList {
+                    // 1. Always first: Recently watched / in progress
+                    if (inProgress.isNotEmpty()) {
+                        add(
+                            CategoryCubeData(
+                                id = IN_PROGRESS_FILTER_SENTINEL,
+                                title = "Zuletzt geschaut",
+                                count = inProgress.size,
+                                subtitle = "${inProgress.size} angefangen",
+                                coverThumb = inProgress.firstOrNull { it.thumbnailFile != null }?.thumbnailFile,
+                                isWatchedBucket = false,
+                            )
+                        )
+                    }
+                    // 2. Categories ordered by highest video count descending
                     for ((folder, count) in folderCounts) {
                         val folderItems = unwatched.filter { it.folder == folder }
                         val coverItem = folderItems.firstOrNull { it.thumbnailFile != null } ?: folderItems.firstOrNull()
@@ -1141,13 +1177,14 @@ private fun MediaListPane(
                             )
                         )
                     }
+                    // 3. Always last at the very bottom: finished / watched videos
                     if (watched.isNotEmpty()) {
                         add(
                             CategoryCubeData(
                                 id = WATCHED_FILTER_SENTINEL,
                                 title = watchedLabel,
                                 count = watched.size,
-                                subtitle = "${watched.size} gespeichert",
+                                subtitle = "${watched.size} fertig",
                                 coverThumb = watched.firstOrNull { it.thumbnailFile != null }?.thumbnailFile,
                                 isWatchedBucket = true,
                             )
