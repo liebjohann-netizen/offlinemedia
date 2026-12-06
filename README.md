@@ -32,7 +32,7 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 ### 3-Tab-Mediathek & Sichere Aufbewahrung
 - **Videos | Audio | Bücher:** Alle Offline-Medien sauber in einer App.
   - **Videos:** `.webm`, `.mp4`, `.mkv`, `.m4v`, `.mov` inkl. echter `<Dateiname>.jpg`-Thumbnails und Ordnern als Kategorie-Chips (z. B. `Dokus`, `Wissenschaft`).
-  - **Serien:** Unterordner von `Movies/YouTube/Serien/` (z. B. `Serien/Babylon Berlin/S01E01 - Titel.mp4`) erscheinen in einer eigenen Rubrik „Serien“, werden in Folgenreihenfolge sortiert, schlagen am Ende die nächste Folge vor und kommen nie beim Zufalls-Button dran.
+  - **Serien:** Unterordner von `Movies/YouTube/Serien/` (z. B. `Serien/Babylon Berlin/S01E01 - Titel.mp4`) landen gemeinsam im Ordner „Serien“, dort nach Serie gruppiert und in Folgenreihenfolge sortiert, schlagen am Ende die nächste Folge vor und kommen nie beim Zufalls-Button dran.
   - **Audio:** `.mp3`, `.m4a`, `.m4b`, `.opus`, `.ogg`, `.flac`, `.wav`, `.aac` mit `cover.jpg` / `folder.jpg` und Hintergrund-Wiedergabe (`MediaSessionService` + Sperrbildschirm-Steuerung).
   - **Bücher:** `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi` mit automatischer EPUB-Cover-Extraktion, Genre-Chips, DE/EN-Sprachfilter und EPUB/PDF-Lesen direkt in der App (CBZ/MOBI im installierten Reader).
 - **Sicherheitsabfrage & „✓ Geschaut“-Ordner:** Optionaler Bestätigungsdialog beim ✓-Haken. Geschaute Inhalte bleiben je nach Einstellung (`Sofort / 2 Tage / 3 Tage / 7 Tage / Nie`) im Bereich **„✓ Geschaut“** voll abspielbar & wiederherstellbar, bevor sie automatisch (inkl. Thumbnail) gelöscht werden.

@@ -1238,8 +1238,11 @@ private fun MediaListPane(
         if (selectedFolder == WATCHED_FILTER_SENTINEL || selectedFolder == IN_PROGRESS_FILTER_SENTINEL) {
             searched
         } else if (selectedFolder != null && searched.isNotEmpty() && searched.all { it.isSeries }) {
-            // A show: episode order (S01E01, S01E02 …), whatever the sort mode
-            searched.sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
+            // Series: grouped by show, episode order (S01E01, S01E02 …), whatever the sort mode
+            searched.sortedWith(
+                compareBy<VideoItem, String>(String.CASE_INSENSITIVE_ORDER) { it.show }
+                    .thenBy(NaturalOrder) { it.file.nameWithoutExtension }
+            )
         } else {
             when (sortMode) {
                 SortMode.RESUME_FIRST, SortMode.CATEGORIES -> searched.sortedWith(
@@ -1376,23 +1379,7 @@ private fun MediaListPane(
             items.isNotEmpty()
 
         if (showCategoryCubes) {
-            val seriesFolders = remember(unwatched) { unwatched.filter { it.isSeries }.map { it.folder }.toSet() }
-            val seriesCubes = remember(unwatched, seriesFolders) {
-                seriesFolders.sortedWith(String.CASE_INSENSITIVE_ORDER).map { show ->
-                    val eps = unwatched.filter { it.folder == show && it.isSeries }
-                        .sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
-                    val next = eps.firstOrNull { it.isInProgress } ?: eps.first()
-                    CategoryCubeData(
-                        id = show,
-                        title = show,
-                        count = eps.size,
-                        subtitle = "Weiter: ${next.title.substringBefore(" - ")}",
-                        coverThumb = (eps.firstOrNull { it.thumbnailFile != null } ?: next).thumbnailFile,
-                        isWatchedBucket = false,
-                    )
-                }
-            }
-            val cubes = remember(unwatched, inProgress, watched, folderCounts, seriesFolders) {
+            val cubes = remember(unwatched, inProgress, watched, folderCounts) {
                 buildList {
                     // 1. Always first: Recently watched / in progress
                     if (inProgress.isNotEmpty()) {
@@ -1409,7 +1396,6 @@ private fun MediaListPane(
                     }
                     // 2. Categories ordered by highest video count descending (shows get their own section)
                     for ((folder, count) in folderCounts) {
-                        if (folder in seriesFolders) continue
                         val folderItems = unwatched.filter { it.folder == folder }
                         val coverItem = folderItems.firstOrNull { it.thumbnailFile != null } ?: folderItems.firstOrNull()
                         val inProgressCount = folderItems.count { it.isInProgress }
@@ -1467,23 +1453,6 @@ private fun MediaListPane(
                         cube = cube,
                         onClick = { onSelectFolder(cube.id) }
                     )
-                }
-                if (seriesCubes.isNotEmpty()) {
-                    item(span = { GridItemSpan(2) }, key = "__series_header__") {
-                        Text(
-                            text = "Serien",
-                            color = TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp)
-                        )
-                    }
-                    gridItems(seriesCubes, key = { "series:" + it.id }) { cube ->
-                        CategoryCubeCard(
-                            cube = cube,
-                            onClick = { onSelectFolder(cube.id) }
-                        )
-                    }
                 }
                 gridItems(cubes.filter { it.isWatchedBucket }, key = { it.id }) { cube ->
                     CategoryCubeCard(
@@ -1544,7 +1513,19 @@ private fun MediaListPane(
                         )
                     }
                 }
-                items(displayed, key = { it.relativePath }) { item ->
+                displayed.forEachIndexed { index, item ->
+                if (item.isSeries && item.show != displayed.getOrNull(index - 1)?.show) {
+                    item(key = "show:" + item.show) {
+                        Text(
+                            text = item.show,
+                            color = MinimalColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 4.dp, top = if (index == 0) 0.dp else 10.dp)
+                        )
+                    }
+                }
+                item(key = item.relativePath) {
                     MediaCard(
                         item = item,
                         watchedNote = if (item.isWatched) {
@@ -1594,6 +1575,7 @@ private fun MediaListPane(
                             }
                         }
                     )
+                }
                 }
             }
         }

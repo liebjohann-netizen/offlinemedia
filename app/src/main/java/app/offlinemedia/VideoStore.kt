@@ -55,6 +55,9 @@ data class VideoItem(
     /** Episodes live in Movies/YouTube/Serien/<Show>/…: played in order, never picked at random. */
     val isSeries: Boolean get() = relativePath.startsWith("${VideoStore.SERIES_DIR}/")
 
+    /** Show name for episodes (Serien/<Show>/…), empty otherwise. All episodes share folder "Serien". */
+    val show: String get() = if (isSeries) relativePath.split('/').getOrElse(1) { "" } else ""
+
     val progressFraction: Float
         get() = if (durationMs > 0L && positionMs > 0L) {
             (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -655,7 +658,7 @@ object VideoStore {
                         val title = cleanTitle(f.nameWithoutExtension)
                         val relParts = rel.split('/')
                         val folder = if (relParts.size >= 3 && relParts[0] == SERIES_DIR) {
-                            relParts[1]
+                            SERIES_DIR
                         } else if (f.parentFile == root) {
                             if (kind == MediaKind.VIDEO && rootPath == YOUTUBE_ROOT_PATH) {
                                 classifyVideoTitle(title)
@@ -719,7 +722,8 @@ object VideoStore {
         if (currentRelativePath.startsWith("$SERIES_DIR/")) {
             // Series: the next episode first, then the rest of the show from the start.
             val current = File(currentRelativePath).nameWithoutExtension
-            val episodes = sameFolder.sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
+            val show = currentRelativePath.split('/').getOrElse(1) { "" }
+            val episodes = sameFolder.filter { it.show == show }.sortedWith(compareBy(NaturalOrder) { it.file.nameWithoutExtension })
             val (after, before) = episodes.partition { NaturalOrder.compare(it.file.nameWithoutExtension, current) > 0 }
             return (after + before + sortedOther).take(limit)
         }
