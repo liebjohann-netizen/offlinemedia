@@ -4,7 +4,7 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 
 ---
 
-## Features (v1.6)
+## Features (v1.7)
 
 ### Videoplayer – Gesten & Bedienung
 - **Pinch-to-Zoom & Verschieben:** Mit zwei Fingern stufenlos ins Video ranzoomen (`1x`–`4x`), Bild frei verschieben + 1-Tipp-Reset (`Reset`-Chip oder Doppel-Tipp in die Mitte).
@@ -23,6 +23,9 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 ### Eingebauter E-Book-Reader
 - **EPUB direkt in der App lesen:** Blättern per Tipp an den Rand, Wischen oder Lautstärketasten; Inhaltsverzeichnis, Buchfortschritt mit Schieberegler, Leseposition pro Buch. Komplett offline, ohne Netzwerkzugriff.
 - **Lese-Einstellungen (Aa):** Farbschema (Dunkel, Schwarz, Sepia, Hell), Schriftgröße, Serif/Sans, Zeilenabstand, Ränder, Blocksatz, Helligkeit, Bildschirm anlassen.
+- **PDF direkt in der App:** Seiten scharf gerendert, Zoomen per Doppeltipp/zwei Fingern, Nachtmodus, Leseposition pro Datei. Ab Android 15 zusätzlich **Textmodus**: der PDF-Text wird Seite für Seite als fließender Text angezeigt, gut lesbar auf dem Handy (nicht bei eingescannten PDFs ohne Text).
+- **Bücherregal in Kacheln:** Genres als Kacheln mit Cover (wie bei Videos), mehrteilige Bücher in richtiger Reihenfolge (Teil 2 vor Teil 10).
+- **Fertig gelesen → Behalten oder Löschen:** Behaltene Bücher bleiben dauerhaft im Regal „Gelesen“ (Lesezeichen-Symbol), auf Handy und Laptop. Löschen entfernt das Buch auf beiden Geräten (am Laptop 7 Tage im Syncthing-Papierkorb). Der Lesestatus liegt zusätzlich in `Documents/Buecher/.offlinemedia-books.json` und übersteht so ein Neuaufsetzen des Handys.
 - **Wiedergabe-Einstellungen (Zahnrad im Player):** Geschwindigkeit, Sleep-Timer, Sprungzeiten.
 - **Schlanker Fortschrittsbalken mit Vorschaubild:** Beim Drücken oder Ziehen zeigt ein kleines Fenster das Bild an dieser Stelle.
 
@@ -30,7 +33,7 @@ Schlanker, 100 % werbefreier **Offline-Video-, Audio- & Bücher-Player für Andr
 - **Videos | Audio | Bücher:** Alle Offline-Medien sauber in einer App.
   - **Videos:** `.webm`, `.mp4`, `.mkv`, `.m4v`, `.mov` inkl. echter `<Dateiname>.jpg`-Thumbnails und Ordnern als Kategorie-Chips (z. B. `Dokus`, `Wissenschaft`, `South Park`).
   - **Audio:** `.mp3`, `.m4a`, `.m4b`, `.opus`, `.ogg`, `.flac`, `.wav`, `.aac` mit `cover.jpg` / `folder.jpg` und Hintergrund-Wiedergabe (`MediaSessionService` + Sperrbildschirm-Steuerung).
-  - **Bücher:** `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi` mit automatischer EPUB-Cover-Extraktion, Genre-Chips, DE/EN-Sprachfilter und EPUB-Lesen direkt in der App (PDF/CBZ im installierten Reader).
+  - **Bücher:** `.epub`, `.pdf`, `.cbz`, `.cbr`, `.mobi` mit automatischer EPUB-Cover-Extraktion, Genre-Chips, DE/EN-Sprachfilter und EPUB/PDF-Lesen direkt in der App (CBZ/MOBI im installierten Reader).
 - **Sicherheitsabfrage & „✓ Geschaut“-Ordner:** Optionaler Bestätigungsdialog beim ✓-Haken. Geschaute Inhalte bleiben je nach Einstellung (`Sofort / 2 Tage / 3 Tage / 7 Tage / Nie`) im Bereich **„✓ Geschaut“** voll abspielbar & wiederherstellbar, bevor sie automatisch (inkl. Thumbnail) gelöscht werden.
 
 ---
@@ -51,11 +54,12 @@ OfflineMedia scannt diese Standardordner auf dem internen Speicher des Smartphon
 | **Videos** | `/storage/emulated/0/Movies/YouTube` | `~/Medien/YouTube` | **Senden & Empfangen** |
 | **Podcasts** | `/storage/emulated/0/Music/Podcasts` | `~/Medien/Podcasts` | **Senden & Empfangen** |
 | **Hörspiele / Hörbücher** | `/storage/emulated/0/Music/Hoerbuecher` | `~/Medien/Hoerbuecher` | **Senden & Empfangen** |
-| **Bücher / Mangas** | `/storage/emulated/0/Documents/Buecher` | `~/Medien/Buecher` | **Nur Empfangen** *(empfohlen)* |
+| **Bücher / Mangas** | `/storage/emulated/0/Documents/Buecher` | `~/Medien/Buecher` | **Senden & Empfangen** |
 
-### Warum „Senden & Empfangen“ bei Videos & Audio?
-1. **Automatisches Aufräumen:** Wenn OfflineMedia ein geschautes Video nach der gewählten Frist (z. B. 2–3 Tage) auf dem Handy löscht, löscht Syncthing es automatisch auch auf dem Laptop/Server.
-2. **YouTube-Rückkanal:** Die kleine Datei `.offlinemedia-events.json` wird automatisch vom Handy zurück auf den Laptop/Server synchronisiert.
+### Warum überall „Senden & Empfangen“?
+1. **Bücher:** Löschen und der Lesestatus (`.offlinemedia-books.json`) gehen so auch zurück an den Laptop.
+2. **Automatisches Aufräumen:** Wenn OfflineMedia ein geschautes Video nach der gewählten Frist (z. B. 2–3 Tage) auf dem Handy löscht, löscht Syncthing es automatisch auch auf dem Laptop/Server.
+3. **YouTube-Rückkanal:** Die kleine Datei `.offlinemedia-events.json` wird automatisch vom Handy zurück auf den Laptop/Server synchronisiert.
 
 ### Empfohlene `.stignore`-Vorlage (für `~/Medien/YouTube/.stignore`)
 Damit temporäre Downloader-Dateien, Jellyfin-Metadaten oder Cache-Ordner nicht unnötig aufs Handy kopiert werden, lege folgende `.stignore` in deinem Video-Ordner auf dem Server/Laptop an:

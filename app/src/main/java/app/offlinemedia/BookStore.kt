@@ -19,6 +19,7 @@ data class BookItem(
     val sizeBytes: Long,
     val lastOpenedAt: Long,
     val isRead: Boolean,
+    val isKept: Boolean = false,
 )
 
 object BookStore {
@@ -55,6 +56,7 @@ object BookStore {
     fun scanBooks(context: Context): List<BookItem> {
         val result = mutableListOf<BookItem>()
         val p = prefs(context)
+        restoreStateIfEmpty(context)
 
         for (rootPath in BOOK_ROOTS) {
             val root = File(rootPath)
@@ -76,7 +78,7 @@ object BookStore {
                         val metaEntry = metaMap[rel]
                         val genre = when {
                             metaEntry != null && metaEntry.first.isNotBlank() -> metaEntry.first
-                            parts.size >= 3 -> parts[0]
+                            parts.size >= 2 -> parts[0]
                             root.name.equals("Mangas", ignoreCase = true) -> "Mangas"
                             else -> "Bücher"
                         }
@@ -95,6 +97,7 @@ object BookStore {
                                 sizeBytes = f.length(),
                                 lastOpenedAt = p.getLong("open_$rel", 0L),
                                 isRead = p.getBoolean("read_$rel", false),
+                                isKept = p.getBoolean("keep_$rel", false),
                             )
                         )
                     }
@@ -121,24 +124,93 @@ object BookStore {
         return fileStem.trim() to ""
     }
 
+    /** Deletes the book file (and its own folder once no book is left in it; genre/root folders stay). */
+    fun deleteBook(context: Context, book: BookItem) {
+        coverCacheFile(context, book.file).delete()
+        book.file.delete()
+        val dir = book.file.parentFile ?: return
+        val roots = BOOK_ROOTS.map { File(it).absolutePath }
+        val isBookFolder = dir.absolutePath !in roots && dir.parentFile?.absolutePath !in roots
+        val hasBooksLeft = dir.walkTopDown().any { it.isFile && it.extension.lowercase() in BOOK_EXTS }
+        if (isBookFolder && !hasBooksLeft) dir.deleteRecursively()
+        prefs(context).edit().remove("read_${book.relativePath}").remove("keep_${book.relativePath}").remove("open_${book.relativePath}").apply()
+        writeState(context)
+    }
+
     fun markOpened(context: Context, key: String) {
         prefs(context).edit().putLong("open_$key", System.currentTimeMillis()).apply()
     }
 
     fun toggleRead(context: Context, key: String): Boolean {
         val next = !prefs(context).getBoolean("read_$key", false)
-        prefs(context).edit().putBoolean("read_$key", next).apply()
+        prefs(context).edit().putBoolean("read_$key", next).apply { if (!next) remove("keep_$key") }.apply()
+        writeState(context)
         return next
     }
 
-    fun getOrExtractEpubCover(context: Context, bookFile: File): File? {
-        if (!bookFile.extension.equals("epub", ignoreCase = true)) return null
+    /** Finished and worth keeping: stays on phone + laptop in the "Gelesen" shelf. */
+    fun keepBook(context: Context, key: String) {
+        prefs(context).edit().putBoolean("read_$key", true).putBoolean("keep_$key", true).apply()
+        writeState(context)
+    }
+
+    // Read/kept state is mirrored into the synced book folder, so the laptop has it and a phone reset loses nothing.
+    private val stateFile get() = File(BOOK_ROOTS[0], ".offlinemedia-books.json")
+
+    private fun writeState(context: Context) {
+        val all = prefs(context).all
+        fun keys(prefix: String) = org.json.JSONArray(all.filter { it.key.startsWith(prefix) && it.value == true }.keys.map { it.removePrefix(prefix) }.sorted())
+        runCatching {
+            stateFile.writeText(JSONObject().put("version", 1).put("read", keys("read_")).put("kept", keys("keep_")).toString(2))
+        }
+    }
+
+    private fun restoreStateIfEmpty(context: Context) {
+        val p = prefs(context)
+        if (p.all.keys.any { it.startsWith("read_") } || !stateFile.exists()) return
+        runCatching {
+            val obj = JSONObject(stateFile.readText())
+            val e = p.edit()
+            obj.optJSONArray("read")?.let { a -> for (i in 0 until a.length()) e.putBoolean("read_" + a.getString(i), true) }
+            obj.optJSONArray("kept")?.let { a -> for (i in 0 until a.length()) e.putBoolean("keep_" + a.getString(i), true) }
+            e.apply()
+        }
+    }
+
+    private fun coverCacheFile(context: Context, bookFile: File): File {
         val cacheDir = File(context.cacheDir, "book_covers").apply { mkdirs() }
-        val key = bookFile.absolutePath.hashCode().toUInt().toString(16)
-        val cached = File(cacheDir, "$key.img")
-        val noCoverMarker = File(cacheDir, "$key.none")
+        return File(cacheDir, bookFile.absolutePath.hashCode().toUInt().toString(16) + ".img")
+    }
+
+    /** Cover only if already extracted (cheap, for category tiles). */
+    fun cachedCover(context: Context, bookFile: File): File? =
+        coverCacheFile(context, bookFile).takeIf { it.exists() && it.length() > 0L }
+
+    fun getOrExtractEpubCover(context: Context, bookFile: File): File? {
+        val cached = coverCacheFile(context, bookFile)
+        val noCoverMarker = File(cached.path.removeSuffix(".img") + ".none")
         if (cached.exists() && cached.length() > 0L) return cached
         if (noCoverMarker.exists()) return null
+        if (bookFile.extension.equals("pdf", ignoreCase = true)) {
+            return try {
+                android.os.ParcelFileDescriptor.open(bookFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    android.graphics.pdf.PdfRenderer(fd).use { r ->
+                        r.openPage(0).use { page ->
+                            val w = 240
+                            val bmp = android.graphics.Bitmap.createBitmap(w, (w * page.height / page.width).coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            cached.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+                        }
+                    }
+                }
+                cached
+            } catch (_: Exception) {
+                runCatching { noCoverMarker.createNewFile() }
+                null
+            }
+        }
+        if (!bookFile.extension.equals("epub", ignoreCase = true)) return null
 
         return try {
             ZipFile(bookFile).use { zip ->
@@ -170,8 +242,13 @@ object BookStore {
 
     fun openBookInReader(context: Context, book: BookItem) {
         markOpened(context, book.relativePath)
-        if (book.extension.equals("epub", ignoreCase = true)) {
-            context.startActivity(Intent(context, ReaderActivity::class.java).apply {
+        val viewer = when (book.extension.lowercase()) {
+            "epub" -> ReaderActivity::class.java
+            "pdf" -> PdfActivity::class.java
+            else -> null
+        }
+        if (viewer != null) {
+            context.startActivity(Intent(context, viewer).apply {
                 putExtra(ReaderActivity.EXTRA_PATH, book.file.absolutePath)
                 putExtra(ReaderActivity.EXTRA_KEY, book.relativePath)
                 putExtra(ReaderActivity.EXTRA_TITLE, book.title)

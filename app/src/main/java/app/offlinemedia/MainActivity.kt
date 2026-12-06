@@ -1,5 +1,10 @@
 package app.offlinemedia
 
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.runtime.produceState
+import androidx.compose.material.icons.outlined.Delete
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.combinedClickable
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
@@ -644,6 +649,22 @@ private fun OfflineMediaApp(
                         onOpenBook = { book ->
                             BookStore.openBookInReader(context, book)
                             reload()
+                        },
+                        onKeepBook = { book ->
+                            BookStore.keepBook(context, book.relativePath)
+                            reload()
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar("„${book.title}“ behalten")
+                            }
+                        },
+                        onDeleteBook = { book ->
+                            BookStore.deleteBook(context, book)
+                            reload()
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar("„${book.title}“ gelöscht")
+                            }
                         },
                         onToggleRead = { book ->
                             val nowRead = BookStore.toggleRead(context, book.relativePath)
@@ -1401,7 +1422,13 @@ private fun BooksPane(
     searchQuery: String,
     onOpenBook: (BookItem) -> Unit,
     onToggleRead: (BookItem) -> Unit,
+    onDeleteBook: (BookItem) -> Unit,
+    onKeepBook: (BookItem) -> Unit,
 ) {
+    val context = LocalContext.current
+    var pendingDelete by remember { mutableStateOf<BookItem?>(null) }
+    var pendingFinish by remember { mutableStateOf<BookItem?>(null) }
+    BackHandler(enabled = selectedGenre != null) { onSelectGenre(null) }
     val langFiltered = remember(books, selectedLang) {
         if (selectedLang == null) books else books.filter { it.language == selectedLang }
     }
@@ -1444,11 +1471,7 @@ private fun BooksPane(
         if (selectedGenre == BOOK_RECENT_SENTINEL) {
             searched
         } else {
-            searched.sortedWith(
-                compareByDescending<BookItem> { it.lastOpenedAt > 0L }
-                    .thenByDescending { it.lastOpenedAt }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
-            )
+            searched.sortedWith(compareBy(NaturalOrder) { it.title })
         }
     }
 
@@ -1547,7 +1570,44 @@ private fun BooksPane(
             }
         }
 
-        if (displayed.isEmpty()) {
+        val showTiles = selectedGenre == null && searchQuery.isBlank() && books.isNotEmpty()
+        if (showTiles) {
+            val readBooks = remember(langFiltered) { langFiltered.filter { it.isRead } }
+            val recentBooks = remember(langFiltered) { langFiltered.filter { it.lastOpenedAt > 0L }.sortedByDescending { it.lastOpenedAt } }
+            val extracted by produceState(emptyMap<String, File>(), genreCounts) {
+                value = withContext(Dispatchers.IO) {
+                    genreCounts.mapNotNull { (g, _) ->
+                        unreadBooks.asSequence().filter { it.genre == g }.take(5)
+                            .firstNotNullOfOrNull { BookStore.getOrExtractEpubCover(context, it.file) }?.let { g to it }
+                    }.toMap()
+                }
+            }
+            fun cover(list: List<BookItem>) = list.asSequence().take(40).firstNotNullOfOrNull { BookStore.cachedCover(context, it.file) }
+            val cubes = remember(unreadBooks, readBooks, recentBooks, genreCounts, extracted) {
+                buildList {
+                    if (recentBooks.isNotEmpty()) add(
+                        CategoryCubeData(BOOK_RECENT_SENTINEL, "Zuletzt gelesen", recentBooks.size, "${recentBooks.size} angefangen", cover(recentBooks), false)
+                    )
+                    for ((genre, count) in genreCounts) {
+                        add(CategoryCubeData(genre, genre, count, "$count", extracted[genre] ?: cover(unreadBooks.filter { it.genre == genre }), false))
+                    }
+                    if (readBooks.isNotEmpty()) add(
+                        CategoryCubeData(BOOK_READ_SENTINEL, "Gelesen", readBooks.size, "${readBooks.count { it.isKept }} behalten", cover(readBooks), true)
+                    )
+                }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                gridItems(cubes, key = { it.id }) { cube ->
+                    CategoryCubeCard(cube = cube, onClick = { onSelectGenre(cube.id) })
+                }
+            }
+        } else if (displayed.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
                 contentAlignment = Alignment.Center
@@ -1577,19 +1637,88 @@ private fun BooksPane(
                     BookCard(
                         book = book,
                         onClick = { onOpenBook(book) },
-                        onToggleRead = { onToggleRead(book) }
+                        onToggleRead = { if (book.isRead) onToggleRead(book) else pendingFinish = book },
+                        onLongClick = { pendingDelete = book },
+                        showDelete = selectedGenre == BOOK_READ_SENTINEL,
                     )
                 }
             }
         }
     }
+
+    pendingFinish?.let { book ->
+        AlertDialog(
+            onDismissRequest = { pendingFinish = null },
+            containerColor = MinimalColors.SurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Fertig gelesen", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "„${book.title}“ behalten oder löschen?\n\nBehalten: bleibt im Regal „Gelesen“ auf Handy und Laptop.",
+                    fontSize = 14.sp
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { onDeleteBook(book); pendingFinish = null }) {
+                    Text("Löschen", color = MinimalColors.ProgressRed)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onKeepBook(book); pendingFinish = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = MinimalColors.PillActiveBg, contentColor = MinimalColors.PillActiveFg)
+                ) { Text("Behalten", fontWeight = FontWeight.SemiBold) }
+            }
+        )
+    }
+
+    pendingDelete?.let { book ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = MinimalColors.SurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Buch löschen?", fontWeight = FontWeight.SemiBold) },
+            text = { Text("„${book.title}“ wird vom Handy und vom Laptop gelöscht.", fontSize = 14.sp) },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Abbrechen", color = TextSecondary) }
+            },
+            confirmButton = {
+                TextButton(onClick = { onDeleteBook(book); pendingDelete = null }) {
+                    Text("Löschen", color = MinimalColors.ProgressRed, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
+    }
 }
 
+/** "Band 2" < "Band 10": compares digit runs numerically, everything else case-insensitively. */
+private object NaturalOrder : Comparator<String> {
+    private val chunk = Regex("\\d+|\\D+")
+    override fun compare(a: String, b: String): Int {
+        val x = chunk.findAll(a.lowercase()).map { it.value }.toList()
+        val y = chunk.findAll(b.lowercase()).map { it.value }.toList()
+        for (i in 0 until minOf(x.size, y.size)) {
+            val p = x[i]; val q = y[i]
+            val c = if (p[0].isDigit() && q[0].isDigit()) {
+                val n = p.trimStart('0').length.compareTo(q.trimStart('0').length)
+                if (n != 0) n else p.trimStart('0').compareTo(q.trimStart('0'))
+            } else p.compareTo(q)
+            if (c != 0) return c
+        }
+        return x.size.compareTo(y.size)
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun BookCard(
     book: BookItem,
     onClick: () -> Unit,
     onToggleRead: () -> Unit,
+    onLongClick: () -> Unit,
+    showDelete: Boolean,
 ) {
     val context = LocalContext.current
     var coverFile by remember(book.file.absolutePath) { mutableStateOf<File?>(null) }
@@ -1605,7 +1734,7 @@ private fun BookCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1670,9 +1799,23 @@ private fun BookCard(
             )
         }
 
+        if (showDelete) {
+            IconButton(onClick = onLongClick, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Löschen",
+                    tint = MinimalColors.TextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
         IconButton(onClick = onToggleRead, modifier = Modifier.size(40.dp)) {
             Icon(
-                imageVector = if (book.isRead) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
+                imageVector = when {
+                    book.isKept -> Icons.Default.Bookmark
+                    book.isRead -> Icons.Default.CheckCircle
+                    else -> Icons.Default.CheckCircleOutline
+                },
                 contentDescription = "Als gelesen markieren",
                 tint = if (book.isRead) TextPrimary else MinimalColors.TextMuted,
                 modifier = Modifier.size(21.dp)
