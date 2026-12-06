@@ -1,6 +1,6 @@
 # OfflineMedia – Erweiterungs-Roadmap (v1.3)
 
-Gesammelte Anforderungen für den nächsten Umsetzungsschritt (Basis: `v1.2`, sauberer Stand im Repo `liebjohann-netizen/offlinemedia`).
+Gesammelte Anforderungen für den nächsten Umsetzungsschritt (Basis: `v1.2`).
 
 ---
 
@@ -57,8 +57,8 @@ Gesammelte Anforderungen für den nächsten Umsetzungsschritt (Basis: `v1.2`, sa
 ## 5. Kategorien
 - **South Park** klar als eigene Kategorie (Ordner `South Park` existiert bereits und wird automatisch durch `scripts/southpark-refill.py` auf 4 Folgen aufgefüllt; prüfen, dass er in der Übersicht prominent sichtbar ist).
 
-## 6. GitHub Public Release (`liebjohann-netizen/offlinemedia`)
+## 6. GitHub Public Release
 - `LICENSE` (MIT) hinzufügen.
 - Privatsphäre-Check (keine persönlichen Daten, Tokens oder hardcodierten privaten Pfade).
-- Ausführliche `README.md` (Installation aus Releases, Syncthing-Setup + `.stignore`-Vorlage für Falk & andere).
+- Ausführliche `README.md` (Installation aus Releases, Syncthing-Setup + `.stignore`-Vorlage).
 - Repo von **Private** auf **Public** umstellen + `v1.3` Release mit fertiger APK veröffentlichen.
