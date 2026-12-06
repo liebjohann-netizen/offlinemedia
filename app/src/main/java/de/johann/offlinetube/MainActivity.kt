@@ -120,8 +120,8 @@ private enum class SortMode(val label: String) {
     TITLE("A–Z"),
 }
 
-private enum class BookFilter { ALL, RECENT, READ }
-
+private const val BOOK_RECENT_SENTINEL = "__BOOK_RECENT__"
+private const val BOOK_READ_SENTINEL = "__BOOK_READ__"
 private const val WATCHED_FILTER_SENTINEL = "__WATCHED__"
 
 private val BgDark = Color(0xFF0F0F0F)
@@ -194,7 +194,8 @@ private fun OfflineMediaApp(
 
     var selectedVideoFolder by remember { mutableStateOf<String?>(null) }
     var selectedAudioFolder by remember { mutableStateOf<String?>(null) }
-    var bookFilter by remember { mutableStateOf(BookFilter.ALL) }
+    var selectedBookGenre by remember { mutableStateOf<String?>(null) }
+    var selectedBookLang by remember { mutableStateOf<String?>(null) } // null = Alle, "de", "en"
 
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -533,8 +534,10 @@ private fun OfflineMediaApp(
 
                     MainTab.BOOKS -> BooksPane(
                         books = allBooks,
-                        filter = bookFilter,
-                        onSelectFilter = { bookFilter = it },
+                        selectedGenre = selectedBookGenre,
+                        onSelectGenre = { selectedBookGenre = it },
+                        selectedLang = selectedBookLang,
+                        onSelectLang = { selectedBookLang = it },
                         searchQuery = searchQuery,
                         onOpenBook = { book ->
                             BookStore.openBookInReader(context, book)
@@ -889,27 +892,54 @@ private fun MediaListPane(
 @Composable
 private fun BooksPane(
     books: List<BookItem>,
-    filter: BookFilter,
-    onSelectFilter: (BookFilter) -> Unit,
+    selectedGenre: String?,
+    onSelectGenre: (String?) -> Unit,
+    selectedLang: String?,
+    onSelectLang: (String?) -> Unit,
     searchQuery: String,
     onOpenBook: (BookItem) -> Unit,
     onToggleRead: (BookItem) -> Unit,
 ) {
-    val recentCount = remember(books) { books.count { it.lastOpenedAt > 0L } }
-    val readCount = remember(books) { books.count { it.isRead } }
+    val langFiltered = remember(books, selectedLang) {
+        if (selectedLang == null) books else books.filter { it.language == selectedLang }
+    }
+    val unreadBooks = remember(langFiltered) { langFiltered.filter { !it.isRead } }
+    val recentCount = remember(langFiltered) { langFiltered.count { it.lastOpenedAt > 0L } }
+    val readCount = remember(langFiltered) { langFiltered.count { it.isRead } }
+    val deCount = remember(books) { books.count { it.language == "de" } }
+    val enCount = remember(books) { books.count { it.language == "en" } }
 
-    val displayed = remember(books, filter, searchQuery) {
-        val pool = when (filter) {
-            BookFilter.ALL -> books.filter { !it.isRead }
-            BookFilter.RECENT -> books.filter { it.lastOpenedAt > 0L }.sortedByDescending { it.lastOpenedAt }
-            BookFilter.READ -> books.filter { it.isRead }
+    val genreCounts = remember(unreadBooks) {
+        unreadBooks.groupingBy { it.genre }.eachCount()
+            .entries
+            .sortedByDescending { it.value }
+    }
+
+    LaunchedEffect(genreCounts, recentCount, readCount) {
+        val validGenres = genreCounts.map { it.key }.toSet()
+        if (selectedGenre == BOOK_RECENT_SENTINEL && recentCount == 0) {
+            onSelectGenre(null)
+        } else if (selectedGenre == BOOK_READ_SENTINEL && readCount == 0) {
+            onSelectGenre(null)
+        } else if (selectedGenre != null && selectedGenre != BOOK_RECENT_SENTINEL && selectedGenre != BOOK_READ_SENTINEL && selectedGenre !in validGenres) {
+            onSelectGenre(null)
+        }
+    }
+
+    val displayed = remember(langFiltered, unreadBooks, selectedGenre, searchQuery) {
+        val pool = when (selectedGenre) {
+            null -> unreadBooks
+            BOOK_RECENT_SENTINEL -> langFiltered.filter { it.lastOpenedAt > 0L }.sortedByDescending { it.lastOpenedAt }
+            BOOK_READ_SENTINEL -> langFiltered.filter { it.isRead }
+            else -> unreadBooks.filter { it.genre == selectedGenre }
         }
         val searched = pool.filter { b ->
             searchQuery.isBlank() ||
                 b.title.contains(searchQuery, ignoreCase = true) ||
-                b.author.contains(searchQuery, ignoreCase = true)
+                b.author.contains(searchQuery, ignoreCase = true) ||
+                b.genre.contains(searchQuery, ignoreCase = true)
         }
-        if (filter == BookFilter.RECENT) {
+        if (selectedGenre == BOOK_RECENT_SENTINEL) {
             searched
         } else {
             searched.sortedWith(
@@ -921,31 +951,39 @@ private fun BooksPane(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Genre chips row
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 CategoryChip(
-                    label = "Alle (${books.size - readCount})",
-                    selected = filter == BookFilter.ALL,
-                    onClick = { onSelectFilter(BookFilter.ALL) }
+                    label = "Alle (${unreadBooks.size})",
+                    selected = selectedGenre == null,
+                    onClick = { onSelectGenre(null) }
                 )
             }
             if (recentCount > 0) {
                 item {
                     CategoryChip(
                         label = "Zuletzt ($recentCount)",
-                        selected = filter == BookFilter.RECENT,
-                        onClick = { onSelectFilter(BookFilter.RECENT) }
+                        selected = selectedGenre == BOOK_RECENT_SENTINEL,
+                        onClick = { onSelectGenre(if (selectedGenre == BOOK_RECENT_SENTINEL) null else BOOK_RECENT_SENTINEL) }
                     )
                 }
+            }
+            items(genreCounts, key = { it.key }) { (genre, count) ->
+                CategoryChip(
+                    label = "$genre ($count)",
+                    selected = selectedGenre == genre,
+                    onClick = { onSelectGenre(if (selectedGenre == genre) null else genre) }
+                )
             }
             if (readCount > 0) {
                 item {
                     FilterChip(
-                        selected = filter == BookFilter.READ,
-                        onClick = { onSelectFilter(if (filter == BookFilter.READ) BookFilter.ALL else BookFilter.READ) },
+                        selected = selectedGenre == BOOK_READ_SENTINEL,
+                        onClick = { onSelectGenre(if (selectedGenre == BOOK_READ_SENTINEL) null else BOOK_READ_SENTINEL) },
                         label = { Text("✓ Gelesen ($readCount)", fontSize = 13.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = Color(0xFF192922),
@@ -960,22 +998,42 @@ private fun BooksPane(
             }
         }
 
+        // Language filter & count bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${displayed.size} Bücher • Tippen öffnet im Reader",
+                text = "${displayed.size} Bücher",
                 color = TextSecondary,
                 fontSize = 12.sp
             )
-            Text(
-                text = "Bleiben gespeichert",
-                color = AccentGreen,
-                fontSize = 12.sp
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    null to "Alle",
+                    "de" to "DE ($deCount)",
+                    "en" to "EN ($enCount)"
+                ).forEach { (code, label) ->
+                    val active = selectedLang == code
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) AccentRed else Color(0xFF222228))
+                            .clickable { onSelectLang(code) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
         }
 
         if (displayed.isEmpty()) {
@@ -1090,11 +1148,14 @@ private fun BookCard(
                 )
             }
             Spacer(Modifier.height(3.dp))
-            val tag = if (book.lastOpenedAt > 0L && !book.isRead) " • Zuletzt gelesen" else ""
+            val langTag = if (book.language.isNotBlank()) " • ${book.language.uppercase()}" else ""
+            val recentTag = if (book.lastOpenedAt > 0L && !book.isRead) " • Zuletzt gelesen" else ""
             Text(
-                text = "${book.extension} • ${VideoStore.formatSize(book.sizeBytes)}$tag",
+                text = "${book.genre}$langTag • ${book.extension}$recentTag",
                 color = if (book.lastOpenedAt > 0L && !book.isRead) Color(0xFFFF8A8A) else TextSecondary,
-                fontSize = 11.sp
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 

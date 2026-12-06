@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipFile
 
 data class BookItem(
     val file: File,
     val relativePath: String,
+    val genre: String,
+    val language: String, // "de", "en", etc.
     val title: String,
     val author: String,
     val extension: String,
@@ -29,6 +32,26 @@ object BookStore {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private fun loadMetaMap(root: File): Map<String, Pair<String, String>> {
+        val metaFile = File(root, ".books-meta.json")
+        if (!metaFile.exists()) return emptyMap()
+        return try {
+            val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
+            val out = HashMap<String, Pair<String, String>>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val item = obj.optJSONObject(k) ?: continue
+                val g = item.optString("genre", "")
+                val l = item.optString("lang", "")
+                out[k] = g to l
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     fun scanBooks(context: Context): List<BookItem> {
         val result = mutableListOf<BookItem>()
         val p = prefs(context)
@@ -36,6 +59,7 @@ object BookStore {
         for (rootPath in BOOK_ROOTS) {
             val root = File(rootPath)
             if (!root.exists() || !root.isDirectory) continue
+            val metaMap = loadMetaMap(root)
 
             fun walk(dir: File) {
                 val children = dir.listFiles() ?: return
@@ -47,12 +71,24 @@ object BookStore {
                         val ext = f.extension.lowercase()
                         if (ext !in BOOK_EXTS) continue
                         val rel = f.relativeTo(root).path
+                        val parts = rel.split(File.separatorChar)
+                        // Expected structure: <Genre>/<Book Title - Author>/<Book>.epub
+                        val metaEntry = metaMap[rel]
+                        val genre = when {
+                            metaEntry != null && metaEntry.first.isNotBlank() -> metaEntry.first
+                            parts.size >= 3 -> parts[0]
+                            root.name.equals("Mangas", ignoreCase = true) -> "Mangas"
+                            else -> "Bücher"
+                        }
+                        val lang = metaEntry?.second?.lowercase() ?: ""
                         val parentName = f.parentFile?.takeIf { it != root }?.name ?: ""
                         val (title, author) = parseTitleAndAuthor(f.nameWithoutExtension, parentName)
                         result.add(
                             BookItem(
                                 file = f,
                                 relativePath = rel,
+                                genre = genre,
+                                language = lang,
                                 title = title,
                                 author = author,
                                 extension = ext.uppercase(),
@@ -70,7 +106,6 @@ object BookStore {
     }
 
     private fun parseTitleAndAuthor(fileStem: String, parentFolderName: String): Pair<String, String> {
-        // Common Calibre/library pattern: "Book Title - Author Name/Book Title.epub"
         val sepIdx = parentFolderName.lastIndexOf(" - ")
         if (sepIdx > 0) {
             val folderTitle = parentFolderName.substring(0, sepIdx).trim()
@@ -96,7 +131,6 @@ object BookStore {
         return next
     }
 
-    /** Lazily extracts and caches the cover image from an EPUB ZIP file, or returns null. */
     fun getOrExtractEpubCover(context: Context, bookFile: File): File? {
         if (!bookFile.extension.equals("epub", ignoreCase = true)) return null
         val cacheDir = File(context.cacheDir, "book_covers").apply { mkdirs() }
