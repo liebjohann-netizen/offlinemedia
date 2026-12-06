@@ -333,7 +333,7 @@ class PlayerActivity : ComponentActivity() {
                             currentRelativePath = meta.relativePath,
                             currentFolder = meta.folder,
                             isAudio = meta.isAudio,
-                            limit = 4,
+                            limit = 6,
                         )
                     }
                     suggestions = loaded
@@ -3252,35 +3252,6 @@ private fun CastOverlay(
                                 }
                             }
                         }
-
-                        if (connected) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                listOf("back15" to "−15s", "toggle" to "Play / Pause", "fwd15" to "+15s").forEach { (cmd, label) ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(if (cmd == "toggle") 1.4f else 1f)
-                                            .height(36.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(if (cmd == "toggle") MinimalColors.PillActiveBg else MinimalColors.Surface)
-                                            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(9.dp))
-                                            .clickable { onCastCommand(cmd) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (cmd == "toggle") MinimalColors.PillActiveFg else MinimalColors.TextPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     } else {
                         Text(
                             text = "Bitte verbinde das Handy mit dem WLAN, damit andere Geräte den Stream öffnen können.",
@@ -3594,16 +3565,23 @@ private fun EndscreenOverlay(
                     )
 
                     if (isLandscape) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            suggestions.forEach { item ->
-                                SuggestionTileCard(
-                                    item = item,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { onPlaySuggestion(item) }
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            suggestions.chunked(3).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowItems.forEach { item ->
+                                        SuggestionTileCard(
+                                            item = item,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onPlaySuggestion(item) }
+                                        )
+                                    }
+                                    repeat(3 - rowItems.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
                             }
                         }
                     } else {
