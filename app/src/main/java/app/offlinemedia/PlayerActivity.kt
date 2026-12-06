@@ -705,7 +705,7 @@ class PlayerActivity : ComponentActivity() {
         val savedPos = VideoStore.getPositionMs(this, meta.relativePath)
         val savedDur = VideoStore.getDurationMs(this, meta.relativePath)
         val startPos = if (savedPos > 0L && (savedDur <= 0L || savedPos < savedDur - 3_000L)) {
-            savedPos
+            (savedPos - 5_000L).coerceAtLeast(0L)
         } else {
             0L
         }
@@ -1031,8 +1031,15 @@ class PlayerActivity : ComponentActivity() {
         controlsVisible = true
         currentRating = VideoStore.getRating(this, nextMeta.relativePath)
         if (LocalCastServer.isRunning()) {
-            positionMs = 0L
-            durationMs = nextItem.durationMs
+            val savedPos = VideoStore.getPositionMs(this, nextMeta.relativePath)
+            val savedDur = nextItem.durationMs.takeIf { it > 0L } ?: VideoStore.getDurationMs(this, nextMeta.relativePath)
+            val resumeStartMs = if (savedPos > 0L && (savedDur <= 0L || savedPos < savedDur - 3_000L)) {
+                (savedPos - 5_000L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            positionMs = resumeStartMs
+            durationMs = savedDur
             castRemotePaused = false
             castLastSavedPosMs = -1L
             castLastReportSeq = -1
@@ -1043,7 +1050,7 @@ class PlayerActivity : ComponentActivity() {
                 File(nextMeta.filePath),
                 nextMeta.title,
                 nextMeta.isAudio,
-                0L,
+                resumeStartMs / 1000L,
                 speed = currentSpeed,
                 forceReload = true,
             )
