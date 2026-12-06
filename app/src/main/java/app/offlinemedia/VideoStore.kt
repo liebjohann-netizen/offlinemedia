@@ -1,4 +1,4 @@
-package de.johann.offlinetube
+package app.offlinemedia
 
 import android.content.Context
 import android.media.MediaMetadataRetriever

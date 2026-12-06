@@ -1,4 +1,4 @@
-package de.johann.offlinetube
+package app.offlinemedia
 
 import android.annotation.SuppressLint
 import android.net.Uri

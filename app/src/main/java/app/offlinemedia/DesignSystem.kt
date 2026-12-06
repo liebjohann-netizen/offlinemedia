@@ -1,4 +1,4 @@
-package de.johann.offlinetube
+package app.offlinemedia
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

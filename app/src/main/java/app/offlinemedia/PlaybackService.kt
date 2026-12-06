@@ -1,4 +1,4 @@
-package de.johann.offlinetube
+package app.offlinemedia
 
 import android.app.PendingIntent
 import android.content.Intent
