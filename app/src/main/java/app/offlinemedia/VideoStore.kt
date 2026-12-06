@@ -64,7 +64,8 @@ data class VideoItem(
 
 object VideoStore {
     private const val PREFS_NAME = "offlinetube_prefs"
-    private const val KEY_DELETE_DELAY_DAYS = "delete_delay_days" // -1 = never, 0 = immediately, 2/3/7 days
+    private const val KEY_DELETE_DELAY_DAYS = "delete_delay_days" // legacy
+    private const val KEY_DELETE_DELAY_HOURS = "delete_delay_hours" // -1 = never, 0 = immediately, 6/24/72/168 hours
     private const val KEY_WATCHED_PERCENT = "auto_delete_percent" // 90, 95, 100
     private const val KEY_PLAYBACK_SPEED = "playback_speed"
     private const val KEY_SKIP_BACK_SEC = "skip_back_seconds" // 5, 10, 15, 30
@@ -96,9 +97,10 @@ object VideoStore {
     )
     val DELETE_DELAY_OPTIONS = listOf(
         0 to "Sofort",
-        2 to "2 Tage",
-        3 to "3 Tage",
-        7 to "7 Tage",
+        6 to "6 Std.",
+        24 to "1 Tag",
+        72 to "3 Tage",
+        168 to "7 Tage",
         -1 to "Nie",
     )
 
@@ -114,12 +116,32 @@ object VideoStore {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** -1 = Nie, 0 = Sofort, 2/3/7 = Nach X Tagen (Standard: 2) */
-    fun getDeleteDelayDays(context: Context): Int =
-        prefs(context).getInt(KEY_DELETE_DELAY_DAYS, 2)
+    /** -1 = Nie, 0 = Sofort, 6/24/72/168 = Nach X Stunden (Standard: 24 = 1 Tag) */
+    fun getDeleteDelayHours(context: Context): Int {
+        val p = prefs(context)
+        if (p.contains(KEY_DELETE_DELAY_HOURS)) {
+            return p.getInt(KEY_DELETE_DELAY_HOURS, 24)
+        }
+        if (p.contains(KEY_DELETE_DELAY_DAYS)) {
+            return when (val oldDays = p.getInt(KEY_DELETE_DELAY_DAYS, 1)) {
+                -1 -> -1
+                0 -> 0
+                2 -> 24
+                else -> oldDays * 24
+            }
+        }
+        return 24
+    }
 
-    fun setDeleteDelayDays(context: Context, days: Int) {
-        prefs(context).edit().putInt(KEY_DELETE_DELAY_DAYS, days).apply()
+    fun setDeleteDelayHours(context: Context, hours: Int) {
+        prefs(context).edit().putInt(KEY_DELETE_DELAY_HOURS, hours).apply()
+    }
+
+    fun formatDeleteDelayPhrase(hours: Int): String = when {
+        hours <= 0 -> "Sofort"
+        hours < 24 -> "$hours Std."
+        hours == 24 -> "1 Tag"
+        else -> "${hours / 24} Tagen"
     }
 
     fun getWatchedThresholdPercent(context: Context): Int =
@@ -345,8 +367,8 @@ object VideoStore {
             )
         }
 
-        val delayDays = getDeleteDelayDays(context)
-        val deleted = if (delayDays == 0) {
+        val delayHours = getDeleteDelayHours(context)
+        val deleted = if (delayHours == 0) {
             deleteVideoAndSidecars(context, file, key)
             true
         } else {
@@ -478,11 +500,11 @@ object VideoStore {
         }
     }
 
-    /** Deletes watched items whose watchedAt timestamp is older than deleteDelayDays. Returns count deleted. */
+    /** Deletes watched items whose watchedAt timestamp is older than deleteDelayHours. Returns count deleted. */
     fun cleanupExpiredWatched(context: Context): Int {
-        val delayDays = getDeleteDelayDays(context)
-        if (delayDays < 0) return 0 // Nie löschen
-        val cutoffMs = System.currentTimeMillis() - (delayDays * 24L * 60L * 60L * 1000L)
+        val delayHours = getDeleteDelayHours(context)
+        if (delayHours < 0) return 0 // Nie löschen
+        val cutoffMs = System.currentTimeMillis() - (delayHours * 60L * 60L * 1000L)
         val all = scanVideos(context)
         var deletedCount = 0
         for (item in all) {
@@ -509,10 +531,10 @@ object VideoStore {
     }
 
     fun remainingDeleteText(context: Context, watchedAt: Long): String {
-        val delayDays = getDeleteDelayDays(context)
-        if (delayDays < 0) return "Geschaut (bleibt gespeichert)"
-        if (delayDays == 0) return "Wird sofort gelöscht"
-        val deleteAt = watchedAt + delayDays * 24L * 60L * 60L * 1000L
+        val delayHours = getDeleteDelayHours(context)
+        if (delayHours < 0) return "Geschaut (bleibt gespeichert)"
+        if (delayHours == 0) return "Wird sofort gelöscht"
+        val deleteAt = watchedAt + delayHours * 60L * 60L * 1000L
         val remainingMs = (deleteAt - System.currentTimeMillis()).coerceAtLeast(0L)
         val hours = ceil(remainingMs / (60.0 * 60.0 * 1000.0)).toInt()
         return when {

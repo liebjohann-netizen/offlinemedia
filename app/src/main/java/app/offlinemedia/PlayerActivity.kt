@@ -757,11 +757,11 @@ class PlayerActivity : ComponentActivity() {
             title = meta.title,
             rating = effectiveRating,
         )
-        val delayDays = VideoStore.getDeleteDelayDays(this)
+        val delayHours = VideoStore.getDeleteDelayHours(this)
         val msg = when {
             deletedImmediately -> "„${meta.title}“ geschaut & gelöscht"
-            delayDays < 0 -> "„${meta.title}“ als geschaut markiert"
-            else -> "„${meta.title}“ als geschaut markiert (Löschung in $delayDays Tagen)"
+            delayHours < 0 -> "„${meta.title}“ als geschaut markiert"
+            else -> "„${meta.title}“ als geschaut markiert (Löschung in ${VideoStore.formatDeleteDelayPhrase(delayHours)})"
         }
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         showEndscreen = true
@@ -1912,11 +1912,11 @@ private fun PlayerScreen(
 
         // 15. Mark-Watched Safety Confirmation Dialog (if enabled in settings)
         if (showMarkWatchedConfirm && meta != null) {
-            val delayDays = VideoStore.getDeleteDelayDays(context)
-            val detail = when (delayDays) {
+            val delayHours = VideoStore.getDeleteDelayHours(context)
+            val detail = when (delayHours) {
                 0 -> "Die Datei wird sofort vom Gerät gelöscht."
                 -1 -> "Das Video wird in „Geschaut“ verschoben und bleibt gespeichert."
-                else -> "Das Video wandert in „Geschaut“ und wird nach $delayDays Tagen automatisch gelöscht."
+                else -> "Das Video wandert in „Geschaut“ und wird nach ${VideoStore.formatDeleteDelayPhrase(delayHours)} automatisch gelöscht."
             }
             AlertDialog(
                 onDismissRequest = onDismissMarkWatchedConfirm,

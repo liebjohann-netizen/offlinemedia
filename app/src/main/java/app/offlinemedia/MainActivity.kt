@@ -122,6 +122,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -235,7 +237,7 @@ private fun OfflineMediaApp(
     var sortMode by remember { mutableStateOf(SortMode.RESUME_FIRST) }
     var showSettings by remember { mutableStateOf(false) }
     var showQuickGuide by remember { mutableStateOf(false) }
-    var deleteDelayDays by remember { mutableIntStateOf(VideoStore.getDeleteDelayDays(context)) }
+    var deleteDelayHours by remember { mutableIntStateOf(VideoStore.getDeleteDelayHours(context)) }
     var watchedPercent by remember { mutableIntStateOf(VideoStore.getWatchedThresholdPercent(context)) }
     var skipBackSeconds by remember { mutableIntStateOf(VideoStore.getSkipBackSeconds(context)) }
     var skipForwardSeconds by remember { mutableIntStateOf(VideoStore.getSkipForwardSeconds(context)) }
@@ -657,7 +659,7 @@ private fun OfflineMediaApp(
                         onSelectFolder = { selectedVideoFolder = it },
                         searchQuery = searchQuery,
                         sortMode = sortMode,
-                        deleteDelayDays = deleteDelayDays,
+                        deleteDelayHours = deleteDelayHours,
                         confirmMarkWatched = confirmMarkWatched,
                         watchedLabel = "Geschaut",
                         emptyMessage = "Noch keine Videos in Movies/YouTube",
@@ -673,7 +675,7 @@ private fun OfflineMediaApp(
                         onSelectFolder = { selectedAudioFolder = it },
                         searchQuery = searchQuery,
                         sortMode = sortMode,
-                        deleteDelayDays = deleteDelayDays,
+                        deleteDelayHours = deleteDelayHours,
                         confirmMarkWatched = confirmMarkWatched,
                         watchedLabel = "Gehört",
                         emptyMessage = "Noch keine Podcasts oder Hörspiele geladen.\n\nLege am Laptop einfach Audio-Dateien in ~/Medien/Podcasts oder ~/Medien/Hoerbuecher — sie landen über Syncthing automatisch hier!",
@@ -734,16 +736,36 @@ private fun OfflineMediaApp(
         val watchedVideoCount = remember(allMedia) { allMedia.count { it.kind == MediaKind.VIDEO && it.isWatched } }
         val watchedAudioCount = remember(allMedia) { allMedia.count { it.kind == MediaKind.AUDIO && it.isWatched } }
         val watchedTotal = watchedVideoCount + watchedAudioCount
+        val appVersion = remember {
+            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.8"
+        }
 
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showSettings = false },
-            containerColor = MinimalColors.SurfaceElevated,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
-            title = { Text("Einstellungen", fontWeight = FontWeight.SemiBold) },
-            text = {
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 24.dp)
+                    .widthIn(max = 440.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MinimalColors.SurfaceElevated)
+                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(18.dp))
+            ) {
+                Text(
+                    text = "Einstellungen",
+                    color = TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 12.dp)
+                )
+                Box(Modifier.fillMaxWidth().height(0.75.dp).background(MinimalColors.Hairline))
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // 1. Direct link to Geschaut folder
@@ -804,13 +826,13 @@ private fun OfflineMediaApp(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            VideoStore.DELETE_DELAY_OPTIONS.forEach { (days, label) ->
+                            VideoStore.DELETE_DELAY_OPTIONS.forEach { (hours, label) ->
                                 CategoryChip(
                                     label = label,
-                                    selected = deleteDelayDays == days,
+                                    selected = deleteDelayHours == hours,
                                     onClick = {
-                                        deleteDelayDays = days
-                                        VideoStore.setDeleteDelayDays(context, days)
+                                        deleteDelayHours = hours
+                                        VideoStore.setDeleteDelayHours(context, hours)
                                     }
                                 )
                             }
@@ -1025,17 +1047,33 @@ private fun OfflineMediaApp(
                             lineHeight = 16.sp
                         )
                     }
+
+                    Text(
+                        text = "OfflineMedia v$appVersion",
+                        color = MinimalColors.TextMuted,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showSettings = false
-                    reload()
-                }) {
-                    Text("Fertig", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.fillMaxWidth().height(0.75.dp).background(MinimalColors.Hairline))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = {
+                        showSettings = false
+                        reload()
+                    }) {
+                        Text("Fertig", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-        )
+        }
     }
 
     if (showQuickGuide) {
@@ -1110,7 +1148,7 @@ private fun MediaListPane(
     onSelectFolder: (String?) -> Unit,
     searchQuery: String,
     sortMode: SortMode,
-    deleteDelayDays: Int,
+    deleteDelayHours: Int,
     confirmMarkWatched: Boolean,
     watchedLabel: String,
     emptyMessage: String,
@@ -1166,7 +1204,7 @@ private fun MediaListPane(
             if (deletedNow) {
                 snackbarHostState.showSnackbar("„${item.title}“ gelöscht")
             } else {
-                val suffix = if (deleteDelayDays > 0) " (Löschung in $deleteDelayDays Tagen)" else ""
+                val suffix = if (deleteDelayHours > 0) " (Löschung in ${VideoStore.formatDeleteDelayPhrase(deleteDelayHours)})" else ""
                 val res = snackbarHostState.showSnackbar(
                     message = "Als ${watchedLabel.lowercase()} markiert$suffix",
                     actionLabel = "Rückgängig",
@@ -1289,10 +1327,10 @@ private fun MediaListPane(
                     color = TextSecondary,
                     fontSize = 11.sp
                 )
-                val cleanupLabel = when (deleteDelayDays) {
+                val cleanupLabel = when (deleteDelayHours) {
                     0 -> "Auto-Löschen: Sofort"
                     -1 -> "Auto-Löschen: Aus"
-                    else -> "Auto-Löschen: nach $deleteDelayDays Tagen"
+                    else -> "Auto-Löschen: nach ${VideoStore.formatDeleteDelayPhrase(deleteDelayHours)}"
                 }
                 Text(
                     text = cleanupLabel,
@@ -1505,10 +1543,10 @@ private fun MediaListPane(
 
     val confirmTarget = pendingMarkItem
     if (confirmTarget != null) {
-        val delayNote = when (deleteDelayDays) {
+        val delayNote = when (deleteDelayHours) {
             0 -> "Die Datei wird sofort gelöscht."
             -1 -> "Bleibt in „$watchedLabel“ gespeichert."
-            else -> "Bleibt noch $deleteDelayDays Tage in „$watchedLabel“ abspielbar & wiederherstellbar."
+            else -> "Bleibt noch ${VideoStore.formatDeleteDelayPhrase(deleteDelayHours)} in „$watchedLabel“ abspielbar & wiederherstellbar."
         }
         AlertDialog(
             onDismissRequest = { pendingMarkItem = null },
