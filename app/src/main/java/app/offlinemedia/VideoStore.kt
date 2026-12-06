@@ -93,6 +93,8 @@ object VideoStore {
         2 to "2 Std.",
         5 to "5 Std.",
         10 to "10 Std.",
+        15 to "15 Std.",
+        20 to "20 Std.",
     )
     val DELETE_DELAY_OPTIONS = listOf(
         0 to "Sofort",
