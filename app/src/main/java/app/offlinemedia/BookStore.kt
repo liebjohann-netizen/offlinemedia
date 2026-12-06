@@ -20,6 +20,15 @@ data class BookItem(
     val lastOpenedAt: Long,
     val isRead: Boolean,
     val isKept: Boolean = false,
+    val description: String = "",
+    val subjects: List<String> = emptyList(),
+)
+
+private data class BookMetaEntry(
+    val genre: String,
+    val lang: String,
+    val description: String,
+    val subjects: List<String>,
 )
 
 object BookStore {
@@ -33,23 +42,81 @@ object BookStore {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun loadMetaMap(root: File): Map<String, Pair<String, String>> {
+    private fun loadMetaMap(root: File): Map<String, BookMetaEntry> {
         val metaFile = File(root, ".books-meta.json")
         if (!metaFile.exists()) return emptyMap()
         return try {
             val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
-            val out = HashMap<String, Pair<String, String>>(obj.length())
+            val out = HashMap<String, BookMetaEntry>(obj.length())
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val item = obj.optJSONObject(k) ?: continue
                 val g = item.optString("genre", "")
                 val l = item.optString("lang", "")
-                out[k] = g to l
+                val d = item.optString("desc", "").ifBlank {
+                    item.optString("description", "").ifBlank { item.optString("summary", "") }
+                }
+                val subjsArr = item.optJSONArray("subjects")
+                val subjs = if (subjsArr != null) {
+                    (0 until subjsArr.length()).mapNotNull { i -> subjsArr.optString(i).trim().takeIf { it.isNotEmpty() } }
+                } else emptyList()
+                out[k] = BookMetaEntry(g, l, d, subjs)
             }
             out
         } catch (_: Exception) {
             emptyMap()
+        }
+    }
+
+    /**
+     * Reads description & subjects directly from an EPUB's OPF when not already in .books-meta.json
+     * (e.g. manually added EPUBs). Safe to call on Dispatchers.IO.
+     */
+    fun readEpubDetails(book: BookItem): Pair<String, List<String>> {
+        if (book.description.isNotBlank() && book.subjects.isNotEmpty()) {
+            return book.description to book.subjects
+        }
+        if (!book.file.extension.equals("epub", ignoreCase = true) || !book.file.exists()) {
+            return book.description to book.subjects
+        }
+        return try {
+            ZipFile(book.file).use { zip ->
+                val opf = zip.entries().toList().firstOrNull { !it.isDirectory && it.name.endsWith(".opf", ignoreCase = true) }
+                    ?: return book.description to book.subjects
+                val xml = zip.getInputStream(opf).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val desc = book.description.ifBlank {
+                    val m = Regex("<dc:description[^>]*>(.*?)</dc:description>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .find(xml)
+                    m?.groupValues?.getOrNull(1)
+                        ?.replace(Regex("<[^>]+>"), " ")
+                        ?.replace("&amp;", "&")?.replace("&lt;", "<")?.replace("&gt;", ">")
+                        ?.replace("&quot;", "\"")?.replace("&#39;", "'")
+                        ?.replace(Regex("\\s+"), " ")
+                        ?.trim()
+                        .orEmpty()
+                }
+                val subjects = book.subjects.ifEmpty {
+                    val seen = LinkedHashSet<String>()
+                    Regex("<dc:subject[^>]*>(.*?)</dc:subject>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                        .findAll(xml)
+                        .mapNotNull { m ->
+                            m.groupValues[1]
+                                .replace(Regex("<[^>]+>"), "")
+                                .replace("&amp;", "&")
+                                .substringBefore("--")
+                                .trim()
+                                .takeIf { it.isNotEmpty() && !it.equals("fiction", true) && !it.equals("text", true) }
+                        }
+                        .forEach { s ->
+                            if (seen.size < 5 && seen.none { it.equals(s, ignoreCase = true) }) seen.add(s)
+                        }
+                    seen.toList()
+                }
+                desc to subjects
+            }
+        } catch (_: Exception) {
+            book.description to book.subjects
         }
     }
 
@@ -77,12 +144,12 @@ object BookStore {
                         // Expected structure: <Genre>/<Book Title - Author>/<Book>.epub
                         val metaEntry = metaMap[rel]
                         val genre = when {
-                            metaEntry != null && metaEntry.first.isNotBlank() -> metaEntry.first
+                            metaEntry != null && metaEntry.genre.isNotBlank() -> metaEntry.genre
                             parts.size >= 2 -> parts[0]
                             root.name.equals("Mangas", ignoreCase = true) -> "Mangas"
                             else -> "Bücher"
                         }
-                        val lang = metaEntry?.second?.lowercase() ?: ""
+                        val lang = metaEntry?.lang?.lowercase() ?: ""
                         val parentName = f.parentFile?.takeIf { it != root }?.name ?: ""
                         val (title, author) = parseTitleAndAuthor(f.nameWithoutExtension, parentName)
                         result.add(
@@ -98,6 +165,8 @@ object BookStore {
                                 lastOpenedAt = p.getLong("open_$rel", 0L),
                                 isRead = p.getBoolean("read_$rel", false),
                                 isKept = p.getBoolean("keep_$rel", false),
+                                description = metaEntry?.description ?: "",
+                                subjects = metaEntry?.subjects ?: emptyList(),
                             )
                         )
                     }

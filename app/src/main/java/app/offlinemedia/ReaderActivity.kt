@@ -19,9 +19,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -102,6 +105,7 @@ class ReaderActivity : ComponentActivity() {
     private var justify by mutableStateOf(false)
     private var themeIdx by mutableIntStateOf(0)
     private var brightness by mutableFloatStateOf(-1f) // -1 = system
+    private var allowItalic by mutableStateOf(false)
     private var keepOn by mutableStateOf(true)
     private var volumeKeys by mutableStateOf(true)
 
@@ -157,14 +161,27 @@ class ReaderActivity : ComponentActivity() {
         setContent {
             val t = theme
             BackHandler(enabled = panel != Panel.NONE) { panel = Panel.NONE }
-            LaunchedEffect(overlay, panel, themeIdx) { applyWindow() }
+            LaunchedEffect(overlay, panel, themeIdx) {
+                applyWindow()
+                web.evaluateJavascript("window.R&&R.setLocked(${panel != Panel.NONE})", null)
+            }
             Box(Modifier.fillMaxSize().background(Color(t.bg))) {
                 AndroidView({ web }, Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding())
                 if (overlay) {
                     TopBar(title)
                     BottomBar(Modifier.align(Alignment.BottomCenter))
                 }
-                if (panel == Panel.SETTINGS) SettingsPanel(Modifier.align(Alignment.BottomCenter))
+                if (panel == Panel.SETTINGS) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(Color(0x66000000))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { panel = Panel.NONE }
+                    )
+                    SettingsPanel(Modifier.align(Alignment.BottomCenter))
+                }
                 if (panel == Panel.TOC) TocPanel()
             }
         }
@@ -229,6 +246,7 @@ class ReaderActivity : ComponentActivity() {
         justify = prefs.getBoolean("justify", false)
         themeIdx = prefs.getInt("theme", 0).coerceIn(THEMES.indices)
         brightness = prefs.getFloat("brightness", -1f)
+        allowItalic = prefs.getBoolean("allowItalic", false)
         keepOn = prefs.getBoolean("keepOn", true)
         volumeKeys = prefs.getBoolean("volumeKeys", true)
     }
@@ -237,7 +255,8 @@ class ReaderActivity : ComponentActivity() {
         prefs.edit()
             .putInt("font", fontPx).putInt("fontFamily", fontIdx).putInt("lineHeight", lineIdx)
             .putInt("margin", marginIdx).putBoolean("justify", justify).putInt("theme", themeIdx)
-            .putFloat("brightness", brightness).putBoolean("keepOn", keepOn).putBoolean("volumeKeys", volumeKeys)
+            .putFloat("brightness", brightness).putBoolean("allowItalic", allowItalic)
+            .putBoolean("keepOn", keepOn).putBoolean("volumeKeys", volumeKeys)
             .apply()
         applyWindow()
         web.evaluateJavascript("R.style(${styleJson()})", null)
@@ -262,6 +281,7 @@ class ReaderActivity : ComponentActivity() {
         put("fs", "${fontPx}px"); put("lh", LINE_HEIGHTS[lineIdx].second.toString())
         put("m", "${MARGINS[marginIdx].second}px"); put("font", FONTS[fontIdx].second)
         put("align", if (justify) "justify" else "left")
+        put("italic", allowItalic)
     }.toString()
 
     // ---------- JS bridge ----------
@@ -270,7 +290,7 @@ class ReaderActivity : ComponentActivity() {
         @JavascriptInterface fun ready() = runOnUiThread {
             val anchor = pendingAnchor?.let { JSONObject.quote(it) } ?: "null"
             pendingAnchor = null
-            web.evaluateJavascript("R.init($pendingFrac,$anchor,${styleJson()})", null)
+            web.evaluateJavascript("R.init($pendingFrac,$anchor,${styleJson()});R.setLocked(${panel != Panel.NONE})", null)
         }
 
         @JavascriptInterface fun onPage(page: Int, pages: Int) = runOnUiThread {
@@ -282,6 +302,7 @@ class ReaderActivity : ComponentActivity() {
         }
 
         @JavascriptInterface fun edge(dir: Int) = runOnUiThread {
+            if (panel != Panel.NONE) return@runOnUiThread
             val next = chapter + dir
             if (next in spine.indices) {
                 pendingFrac = if (dir < 0) -1f else 0f
@@ -309,6 +330,12 @@ class ReaderActivity : ComponentActivity() {
             when (path) {
                 "__reader.css" -> return response("text/css", READER_CSS.byteInputStream())
                 "__reader.js" -> return response("application/javascript", READER_JS.byteInputStream())
+            }
+            if (path.startsWith("__fonts/")) {
+                val fontName = path.removePrefix("__fonts/")
+                val fontMime = if (fontName.endsWith(".otf")) "font/otf" else "font/ttf"
+                return runCatching { response(fontMime, assets.open("fonts/$fontName")) }
+                    .getOrElse { WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null) }
             }
             val entry = zip.getEntry(path) ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null)
             val ext = path.substringAfterLast('.', "").lowercase()
@@ -369,12 +396,18 @@ class ReaderActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun SettingsPanel(modifier: Modifier) {
         Column(
             modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .background(MinimalColors.Surface)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -403,7 +436,10 @@ class ReaderActivity : ComponentActivity() {
                 }
             }
             Section("Schrift") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FONTS.forEachIndexed { i, f -> Pill(f.first, i == fontIdx) { fontIdx = i; saveAndApply() } }
                 }
             }
@@ -439,6 +475,7 @@ class ReaderActivity : ComponentActivity() {
                     Pill("System", brightness < 0f) { brightness = -1f; saveAndApply() }
                 }
             }
+            Toggle("Kursivschrift", allowItalic) { allowItalic = it; saveAndApply() }
             Toggle("Bildschirm anlassen", keepOn) { keepOn = it; saveAndApply() }
             Toggle("Mit Lautstärketasten blättern", volumeKeys) { volumeKeys = it; saveAndApply() }
         }
@@ -526,6 +563,8 @@ class ReaderActivity : ComponentActivity() {
         private val FONTS = listOf(
             "Serif" to "'Noto Serif', Georgia, serif",
             "Sans" to "Roboto, 'Noto Sans', sans-serif",
+            "Palatino" to "'ReaderPalatino', Georgia, serif",
+            "Inter" to "'ReaderInter', sans-serif",
         )
         private val LINE_HEIGHTS = listOf("Eng" to 1.4, "Normal" to 1.6, "Weit" to 1.85)
         private val MARGINS = listOf("Schmal" to 14, "Normal" to 24, "Breit" to 40)
@@ -659,7 +698,16 @@ class ReaderActivity : ComponentActivity() {
         }
 
         private val READER_CSS = """
+            @font-face{font-family:'ReaderPalatino';src:url('https://$HOST/__fonts/P052-Roman.otf') format('opentype');font-weight:400;font-style:normal}
+            @font-face{font-family:'ReaderPalatino';src:url('https://$HOST/__fonts/P052-Bold.otf') format('opentype');font-weight:700;font-style:normal}
+            @font-face{font-family:'ReaderPalatino';src:url('https://$HOST/__fonts/P052-Italic.otf') format('opentype');font-weight:400;font-style:italic}
+            @font-face{font-family:'ReaderPalatino';src:url('https://$HOST/__fonts/P052-BoldItalic.otf') format('opentype');font-weight:700;font-style:italic}
+            @font-face{font-family:'ReaderInter';src:url('https://$HOST/__fonts/Inter-Regular.ttf') format('truetype');font-weight:400;font-style:normal}
+            @font-face{font-family:'ReaderInter';src:url('https://$HOST/__fonts/Inter-Bold.ttf') format('truetype');font-weight:700;font-style:normal}
+            @font-face{font-family:'ReaderInter';src:url('https://$HOST/__fonts/Inter-Italic.ttf') format('truetype');font-weight:400;font-style:italic}
+            @font-face{font-family:'ReaderInter';src:url('https://$HOST/__fonts/Inter-BoldItalic.ttf') format('truetype');font-weight:700;font-style:italic}
             html{height:100vh!important;overflow:hidden!important;background:var(--bg,#111113)!important}
+            html.no-italic,html.no-italic *{font-style:normal!important}
             body{margin:0!important;height:100vh!important;box-sizing:border-box!important;padding:36px var(--m,24px)!important;
               width:auto!important;max-width:none!important;column-width:calc(100vw - 2*var(--m,24px))!important;
               column-gap:calc(2*var(--m,24px))!important;column-fill:auto!important;background:transparent!important;
@@ -678,11 +726,17 @@ class ReaderActivity : ComponentActivity() {
 
         private val READER_JS = """
             (function(){
-              var page=0,pages=1,W=1;
+              var page=0,pages=1,W=1,locked=false;
               function layout(){W=window.innerWidth;pages=Math.max(1,Math.round(document.documentElement.scrollWidth/W));}
               function go(p){page=Math.max(0,Math.min(pages-1,p));window.scrollTo(page*W,0);Reader.onPage(page,pages);}
               function frac(){return pages>1?page/(pages-1):0;}
-              function css(s){var r=document.documentElement.style;for(var k in s)r.setProperty('--'+k,s[k]);}
+              function css(s){
+                var r=document.documentElement;
+                for(var k in s){
+                  if(k==='italic') r.classList.toggle('no-italic',!s[k]);
+                  else r.style.setProperty('--'+k,s[k]);
+                }
+              }
               function anchorPage(id){var el=id&&document.getElementById(id);if(!el)return -1;
                 return Math.floor((el.getBoundingClientRect().left+window.scrollX+1)/W);}
               window.R={
@@ -690,12 +744,14 @@ class ReaderActivity : ComponentActivity() {
                 style:function(s){var f=frac();css(s);layout();go(Math.round(f*(pages-1)));},
                 seek:function(f){go(Math.round(f*(pages-1)));},
                 jump:function(id){var a=anchorPage(id);if(a>=0)go(a);},
-                next:function(){if(page>=pages-1)Reader.edge(1);else go(page+1);},
-                prev:function(){if(page<=0)Reader.edge(-1);else go(page-1);}
+                next:function(){if(locked)return;if(page>=pages-1)Reader.edge(1);else go(page+1);},
+                prev:function(){if(locked)return;if(page<=0)Reader.edge(-1);else go(page-1);},
+                setLocked:function(v){locked=!!v;}
               };
               var sx=0,sy=0;
-              document.addEventListener('touchstart',function(e){sx=e.touches[0].clientX;sy=e.touches[0].clientY;},{passive:true});
+              document.addEventListener('touchstart',function(e){if(locked)return;sx=e.touches[0].clientX;sy=e.touches[0].clientY;},{passive:true});
               document.addEventListener('touchend',function(e){
+                if(locked)return;
                 var t=e.changedTouches[0],dx=t.clientX-sx,dy=t.clientY-sy;
                 if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)){if(dx<0)R.next();else R.prev();return;}
                 if(Math.abs(dx)>10||Math.abs(dy)>10||(e.target.closest&&e.target.closest('a')))return;

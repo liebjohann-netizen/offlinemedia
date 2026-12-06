@@ -5,7 +5,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.material.icons.outlined.Delete
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
+import android.Manifest
 import android.content.ComponentName
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -16,6 +20,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,9 +40,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
@@ -46,13 +53,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Headphones
@@ -61,6 +69,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -219,6 +228,7 @@ private fun OfflineMediaApp(
     var selectedAudioFolder by remember { mutableStateOf<String?>(null) }
     var selectedBookGenre by remember { mutableStateOf<String?>(null) }
     var selectedBookLang by remember { mutableStateOf<String?>(null) } // null = Alle, "de", "en"
+    var bookTileView by remember { mutableStateOf(true) }
 
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -230,6 +240,14 @@ private fun OfflineMediaApp(
     var skipForwardSeconds by remember { mutableIntStateOf(VideoStore.getSkipForwardSeconds(context)) }
     var confirmMarkWatched by remember { mutableStateOf(VideoStore.isConfirmMarkWatched(context)) }
     var holdFor2xEnabled by remember { mutableStateOf(VideoStore.isHoldFor2xEnabled(context)) }
+    var lowVideoHours by remember { mutableIntStateOf(VideoStore.getLowVideoHoursThreshold(context)) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scope.launch(Dispatchers.IO) { VideoStore.checkAndNotifyLowVideoSupply(context, allMedia) }
+        }
+    }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
     // Background playback state for Mini Now-Playing bar
@@ -373,6 +391,9 @@ private fun OfflineMediaApp(
             val cleaned = VideoStore.cleanupExpiredWatched(context)
             val mediaList = VideoStore.scanVideos(context)
             val bookList = BookStore.scanBooks(context)
+            if (mediaList.none { it.kind == MediaKind.VIDEO && !it.isWatched && it.durationMs <= 0L }) {
+                VideoStore.checkAndNotifyLowVideoSupply(context, mediaList)
+            }
             Triple(cleaned, mediaList, bookList)
         }
         allMedia = scannedMedia
@@ -543,7 +564,23 @@ private fun OfflineMediaApp(
                             tint = TextPrimary
                         )
                     }
-                    if (activeTab != MainTab.BOOKS) {
+                    if (activeTab == MainTab.BOOKS) {
+                        val tilesActive = bookTileView && selectedBookGenre == null
+                        IconButton(onClick = {
+                            if (tilesActive) {
+                                bookTileView = false
+                            } else {
+                                selectedBookGenre = null
+                                bookTileView = true
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = if (tilesActive) "Listenansicht" else "Kategorien-Übersicht",
+                                tint = if (tilesActive) TextPrimary else TextSecondary
+                            )
+                        }
+                    } else {
                         IconButton(onClick = {
                             if (sortMode == SortMode.CATEGORIES) {
                                 sortMode = SortMode.RESUME_FIRST
@@ -645,6 +682,7 @@ private fun OfflineMediaApp(
                         onSelectGenre = { selectedBookGenre = it },
                         selectedLang = selectedBookLang,
                         onSelectLang = { selectedBookLang = it },
+                        tileView = bookTileView,
                         searchQuery = searchQuery,
                         onOpenBook = { book ->
                             BookStore.openBookInReader(context, book)
@@ -825,6 +863,47 @@ private fun OfflineMediaApp(
                                 )
                             }
                         }
+                    }
+
+                    // 4b. Low Video Supply Notification
+                    val remainingVideoMs = remember(allMedia) { VideoStore.remainingUnwatchedVideoMs(allMedia) }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Benachrichtigung bei wenig Videomaterial",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            VideoStore.LOW_VIDEO_HOURS_OPTIONS.forEach { (hours, label) ->
+                                CategoryChip(
+                                    label = label,
+                                    selected = lowVideoHours == hours,
+                                    onClick = {
+                                        lowVideoHours = hours
+                                        VideoStore.setLowVideoHoursThreshold(context, hours)
+                                        if (hours > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else if (hours > 0) {
+                                            scope.launch(Dispatchers.IO) {
+                                                VideoStore.checkAndNotifyLowVideoSupply(context, allMedia)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Aktueller Vorrat: ${VideoStore.formatHoursMinutes(remainingVideoMs)} ungeschaut. Meldet sich einmalig, sobald er unter die Schwelle fällt.",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
                     }
 
                     // 5. Behavior Switches
@@ -1214,6 +1293,8 @@ private fun MediaListPane(
                 }
             }
 
+            val isAudioPane = watchedLabel == "Gehört"
+            val randomLabel = if (isAudioPane) "Zufällige Folge abspielen" else "Zufälliges Video abspielen"
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1221,6 +1302,18 @@ private fun MediaListPane(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                if (unwatched.isNotEmpty()) {
+                    item(span = { GridItemSpan(2) }, key = "__random_cube_btn__") {
+                        RandomMediaButton(
+                            label = randomLabel,
+                            count = unwatched.size,
+                            onClick = {
+                                val pool = unwatched.filter { !it.isInProgress }.ifEmpty { unwatched }
+                                onOpenItem(pool.random())
+                            }
+                        )
+                    }
+                }
                 gridItems(cubes, key = { it.id }) { cube ->
                     CategoryCubeCard(
                         cube = cube,
@@ -1255,10 +1348,30 @@ private fun MediaListPane(
                 }
             }
         } else {
+            val isAudioPane = watchedLabel == "Gehört"
+            val showRandomInList = !viewingWatched && displayed.size > 1 && selectedFolder != IN_PROGRESS_FILTER_SENTINEL
+            val randomLabel = when {
+                selectedFolder != null -> "Zufällig aus $selectedFolder"
+                isAudioPane -> "Zufällige Folge abspielen"
+                else -> "Zufälliges Video abspielen"
+            }
+
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (showRandomInList) {
+                    item(key = "__random_list_btn_top__") {
+                        RandomMediaButton(
+                            label = randomLabel,
+                            count = displayed.size,
+                            onClick = {
+                                val pool = displayed.filter { !it.isInProgress }.ifEmpty { displayed }
+                                onOpenItem(pool.random())
+                            }
+                        )
+                    }
+                }
                 items(displayed, key = { it.relativePath }) { item ->
                     MediaCard(
                         item = item,
@@ -1419,6 +1532,7 @@ private fun BooksPane(
     onSelectGenre: (String?) -> Unit,
     selectedLang: String?,
     onSelectLang: (String?) -> Unit,
+    tileView: Boolean,
     searchQuery: String,
     onOpenBook: (BookItem) -> Unit,
     onToggleRead: (BookItem) -> Unit,
@@ -1428,7 +1542,13 @@ private fun BooksPane(
     val context = LocalContext.current
     var pendingDelete by remember { mutableStateOf<BookItem?>(null) }
     var pendingFinish by remember { mutableStateOf<BookItem?>(null) }
-    BackHandler(enabled = selectedGenre != null) { onSelectGenre(null) }
+    var selectedBookPath by remember { mutableStateOf<String?>(null) }
+    val selectedBook = remember(books, selectedBookPath) {
+        selectedBookPath?.let { path -> books.firstOrNull { it.relativePath == path } }
+    }
+    BackHandler(enabled = selectedBook != null || selectedGenre != null) {
+        if (selectedBook != null) selectedBookPath = null else onSelectGenre(null)
+    }
     val langFiltered = remember(books, selectedLang) {
         if (selectedLang == null) books else books.filter { it.language == selectedLang }
     }
@@ -1475,6 +1595,7 @@ private fun BooksPane(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         // Genre chips row
         LazyRow(
@@ -1570,7 +1691,7 @@ private fun BooksPane(
             }
         }
 
-        val showTiles = selectedGenre == null && searchQuery.isBlank() && books.isNotEmpty()
+        val showTiles = tileView && selectedGenre == null && searchQuery.isBlank() && books.isNotEmpty()
         if (showTiles) {
             val readBooks = remember(langFiltered) { langFiltered.filter { it.isRead } }
             val recentBooks = remember(langFiltered) { langFiltered.filter { it.lastOpenedAt > 0L }.sortedByDescending { it.lastOpenedAt } }
@@ -1636,7 +1757,7 @@ private fun BooksPane(
                 items(displayed, key = { it.relativePath }) { book ->
                     BookCard(
                         book = book,
-                        onClick = { onOpenBook(book) },
+                        onClick = { selectedBookPath = book.relativePath },
                         onToggleRead = { if (book.isRead) onToggleRead(book) else pendingFinish = book },
                         onLongClick = { pendingDelete = book },
                         showDelete = selectedGenre == BOOK_READ_SENTINEL,
@@ -1644,6 +1765,19 @@ private fun BooksPane(
                 }
             }
         }
+    }
+
+    if (selectedBook != null) {
+        BookDetailView(
+            book = selectedBook,
+            onBack = { selectedBookPath = null },
+            onRead = { onOpenBook(selectedBook) },
+            onToggleRead = {
+                if (selectedBook.isRead) onToggleRead(selectedBook) else pendingFinish = selectedBook
+            },
+            onDelete = { pendingDelete = selectedBook },
+        )
+    }
     }
 
     pendingFinish?.let { book ->
@@ -1660,7 +1794,11 @@ private fun BooksPane(
                 )
             },
             dismissButton = {
-                TextButton(onClick = { onDeleteBook(book); pendingFinish = null }) {
+                TextButton(onClick = {
+                    if (selectedBookPath == book.relativePath) selectedBookPath = null
+                    onDeleteBook(book)
+                    pendingFinish = null
+                }) {
                     Text("Löschen", color = MinimalColors.ProgressRed)
                 }
             },
@@ -1685,11 +1823,285 @@ private fun BooksPane(
                 TextButton(onClick = { pendingDelete = null }) { Text("Abbrechen", color = TextSecondary) }
             },
             confirmButton = {
-                TextButton(onClick = { onDeleteBook(book); pendingDelete = null }) {
+                TextButton(onClick = {
+                    if (selectedBookPath == book.relativePath) selectedBookPath = null
+                    onDeleteBook(book)
+                    pendingDelete = null
+                }) {
                     Text("Löschen", color = MinimalColors.ProgressRed, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BookDetailView(
+    book: BookItem,
+    onBack: () -> Unit,
+    onRead: () -> Unit,
+    onToggleRead: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val context = LocalContext.current
+    var coverFile by remember(book.file.absolutePath) { mutableStateOf<File?>(BookStore.cachedCover(context, book.file)) }
+    var description by remember(book.relativePath) { mutableStateOf(book.description) }
+    var subjects by remember(book.relativePath) { mutableStateOf(book.subjects) }
+    var expanded by remember(book.relativePath) { mutableStateOf(false) }
+    var hasOverflow by remember(book.relativePath) { mutableStateOf(false) }
+
+    LaunchedEffect(book.file.absolutePath) {
+        withContext(Dispatchers.IO) {
+            val c = BookStore.getOrExtractEpubCover(context, book.file)
+            val (d, s) = BookStore.readEpubDetails(book)
+            withContext(Dispatchers.Main) {
+                coverFile = c
+                if (description.isBlank() && d.isNotBlank()) description = d
+                if (subjects.isEmpty() && s.isNotEmpty()) subjects = s
+            }
+        }
+    }
+
+    val categories = remember(book.genre, subjects) {
+        buildList {
+            if (book.genre.isNotBlank()) add(book.genre)
+            subjects.forEach { s ->
+                if (none { it.equals(s, ignoreCase = true) }) add(s)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MinimalColors.Bg)
+            .clickable(enabled = true, onClick = {}) // prevent click-through
+    ) {
+        // Top action bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Zurück",
+                    tint = TextPrimary,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onToggleRead) {
+                Icon(
+                    imageVector = if (book.isKept) Icons.Default.Bookmark else Icons.Default.Check,
+                    contentDescription = if (book.isRead) "Als ungelesen markieren" else "Als gelesen markieren",
+                    tint = if (book.isRead) TextPrimary else TextSecondary,
+                    modifier = Modifier.size(if (book.isKept) 22.dp else 25.dp),
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Löschen",
+                    tint = TextSecondary,
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp)
+                .padding(top = 4.dp, bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Centered Cover
+            Box(
+                modifier = Modifier
+                    .size(width = 164.dp, height = 242.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MinimalColors.SurfaceElevated)
+                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                val cover = coverFile
+                if (cover != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(cover)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = book.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(48.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Book Title
+            Text(
+                text = book.title,
+                color = TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                lineHeight = 26.sp,
+                modifier = Modifier.widthIn(max = 420.dp),
+            )
+
+            // Author
+            if (book.author.isNotBlank()) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = book.author,
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // Categories
+            if (categories.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                FlowRow(
+                    modifier = Modifier.widthIn(max = 460.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    categories.forEachIndexed { idx, cat ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (idx == 0) MinimalColors.SurfaceElevated else MinimalColors.Surface)
+                                .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(50))
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = cat,
+                                color = if (idx == 0) TextPrimary else TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Format / Language / Size subtle line
+            Spacer(Modifier.height(8.dp))
+            val metaBits = buildList {
+                if (book.language.isNotBlank()) add(book.language.uppercase())
+                add(book.extension)
+                if (book.sizeBytes > 0L) add(VideoStore.formatSize(book.sizeBytes))
+                if (book.isKept) add("Behalten") else if (book.isRead) add("Gelesen")
+            }
+            Text(
+                text = metaBits.joinToString(" · "),
+                color = MinimalColors.TextMuted,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+
+            // Primary Read CTA
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = onRead,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MinimalColors.PillActiveBg,
+                    contentColor = MinimalColors.PillActiveFg,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 320.dp)
+                    .height(46.dp),
+            ) {
+                Text(
+                    text = if (book.lastOpenedAt > 0L && !book.isRead) "Weiterlesen" else "Lesen",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            // Expandable Klappentext / Description
+            Spacer(Modifier.height(18.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MinimalColors.SurfaceElevated)
+                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(14.dp))
+                    .animateContentSize()
+                    .clickable(enabled = description.isNotBlank() && (hasOverflow || expanded)) {
+                        expanded = !expanded
+                    }
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Klappentext",
+                        color = MinimalColors.TextMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (description.isNotBlank() && (hasOverflow || expanded)) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (expanded) "Einklappen" else "Ausklappen",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (description.isNotBlank()) {
+                    Text(
+                        text = description,
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { result ->
+                            if (!expanded) hasOverflow = result.hasVisualOverflow
+                        },
+                    )
+                    if (hasOverflow || expanded) {
+                        Text(
+                            text = if (expanded) "Weniger anzeigen" else "Mehr anzeigen",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Für dieses Buch ist kein Klappentext hinterlegt.",
+                        color = MinimalColors.TextMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1811,14 +2223,10 @@ private fun BookCard(
         }
         IconButton(onClick = onToggleRead, modifier = Modifier.size(40.dp)) {
             Icon(
-                imageVector = when {
-                    book.isKept -> Icons.Default.Bookmark
-                    book.isRead -> Icons.Default.CheckCircle
-                    else -> Icons.Default.CheckCircleOutline
-                },
+                imageVector = if (book.isKept) Icons.Default.Bookmark else Icons.Default.Check,
                 contentDescription = "Als gelesen markieren",
                 tint = if (book.isRead) TextPrimary else MinimalColors.TextMuted,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(if (book.isKept) 21.dp else 25.dp)
             )
         }
     }
@@ -1935,6 +2343,44 @@ private data class CategoryCubeData(
     val coverThumb: File?,
     val isWatchedBucket: Boolean,
 )
+
+@Composable
+private fun RandomMediaButton(
+    label: String,
+    count: Int,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MinimalColors.SurfaceElevated)
+            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Shuffle,
+            contentDescription = null,
+            tint = TextPrimary,
+            modifier = Modifier.size(19.dp),
+        )
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "$count",
+            color = MinimalColors.TextMuted,
+            fontSize = 12.sp,
+        )
+    }
+}
 
 @Composable
 private fun CategoryCubeCard(

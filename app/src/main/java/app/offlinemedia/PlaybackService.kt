@@ -44,12 +44,27 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         var sleepTimerEndMs: Long = SLEEP_OFF
 
+        @Volatile
+        private var sleepTimerSelectedMinutes: Int = 0
+
         fun setSleepTimerMinutes(minutes: Int) {
+            sleepTimerSelectedMinutes = minutes
             sleepTimerEndMs = when {
                 minutes == 0 -> SLEEP_OFF
                 minutes < 0 -> SLEEP_END_OF_ITEM
                 else -> System.currentTimeMillis() + minutes * 60_000L
             }
+        }
+
+        fun getSleepTimerSelectedMinutes(): Int {
+            val end = sleepTimerEndMs
+            if (end == SLEEP_OFF) return 0
+            if (end > 0L && System.currentTimeMillis() >= end) {
+                sleepTimerEndMs = SLEEP_OFF
+                sleepTimerSelectedMinutes = 0
+                return 0
+            }
+            return sleepTimerSelectedMinutes
         }
 
         fun getSleepTimerLabel(): String? {
@@ -80,6 +95,7 @@ class PlaybackService : MediaSessionService() {
             val end = sleepTimerEndMs
             if (end > 0L && System.currentTimeMillis() >= end) {
                 sleepTimerEndMs = SLEEP_OFF
+                sleepTimerSelectedMinutes = 0
                 if (p != null && p.isPlaying) {
                     p.pause()
                 }
@@ -111,6 +127,7 @@ class PlaybackService : MediaSessionService() {
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (sleepTimerEndMs == SLEEP_END_OF_ITEM) {
                         sleepTimerEndMs = SLEEP_OFF
+                        sleepTimerSelectedMinutes = 0
                     }
                     val file = File(meta.filePath)
                     VideoStore.markWatched(applicationContext, file, meta.relativePath, meta.title)

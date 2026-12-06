@@ -1,0 +1,379 @@
+package app.offlinemedia
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Lightweight local Wi-Fi streaming server (HTTP with Range 206 support).
+ * Lets any browser on the same Wi-Fi (Laptop, iPad, Phone, Smart-TV) watch or listen
+ * to the currently playing local media file — zero cloud, zero DRM, instant seeking.
+ */
+object LocalCastServer {
+    private val pool = Executors.newCachedThreadPool()
+    private var serverSocket: ServerSocket? = null
+    @Volatile private var running = false
+    @Volatile private var port: Int = 8765
+
+    @Volatile var currentFile: File? = null
+        private set
+    @Volatile var currentTitle: String = ""
+        private set
+    @Volatile var currentIsAudio: Boolean = false
+        private set
+    @Volatile var startPositionSec: Long = 0L
+        private set
+    private val mediaVersion = AtomicInteger(0)
+
+    private val cmdSeq = AtomicInteger(0)
+    @Volatile private var lastCmd: String = ""
+
+    private val lastClientSeenMs = AtomicLong(0L)
+    @Volatile private var lastClientLabel: String = ""
+
+    fun isRunning(): Boolean = running
+
+    fun isClientConnected(): Boolean =
+        running && (System.currentTimeMillis() - lastClientSeenMs.get()) < 8_000L
+
+    fun getClientLabel(): String = if (isClientConnected()) lastClientLabel else ""
+
+    fun getUrl(): String? {
+        if (!running) return null
+        val ip = findLocalIpv4() ?: return null
+        return "http://$ip:$port"
+    }
+
+    @Synchronized
+    fun start(file: File, title: String, isAudio: Boolean, positionSec: Long): String? {
+        updateMedia(file, title, isAudio, positionSec)
+        if (running && serverSocket != null && !serverSocket!!.isClosed) {
+            return getUrl()
+        }
+        val sock = try {
+            ServerSocket(8765)
+        } catch (_: Exception) {
+            try {
+                ServerSocket(0)
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        serverSocket = sock
+        port = sock.localPort
+        running = true
+        lastClientSeenMs.set(0L)
+        lastClientLabel = ""
+
+        pool.execute {
+            while (running && !sock.isClosed) {
+                try {
+                    val client = sock.accept()
+                    pool.execute { handleClient(client) }
+                } catch (_: Exception) {
+                    if (!running) break
+                }
+            }
+        }
+        return getUrl()
+    }
+
+    fun updateMedia(file: File, title: String, isAudio: Boolean, positionSec: Long) {
+        val changed = currentFile?.absolutePath != file.absolutePath
+        currentFile = file
+        currentTitle = title
+        currentIsAudio = isAudio
+        startPositionSec = positionSec.coerceAtLeast(0L)
+        if (changed) mediaVersion.incrementAndGet()
+    }
+
+    fun sendRemoteCommand(cmd: String) {
+        lastCmd = cmd
+        cmdSeq.incrementAndGet()
+    }
+
+    @Synchronized
+    fun stop() {
+        running = false
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = null
+        lastClientSeenMs.set(0L)
+        lastClientLabel = ""
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            try {
+                sock.soTimeout = 15_000
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                val requestLine = reader.readLine() ?: return
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val rawPath = parts[1].substringBefore('?')
+
+                var rangeHeader: String? = null
+                var userAgent = ""
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    val idx = line.indexOf(':')
+                    if (idx > 0) {
+                        val k = line.substring(0, idx).trim().lowercase()
+                        val v = line.substring(idx + 1).trim()
+                        if (k == "range") rangeHeader = v
+                        else if (k == "user-agent") userAgent = v
+                    }
+                }
+
+                lastClientSeenMs.set(System.currentTimeMillis())
+                lastClientLabel = parseDeviceLabel(userAgent)
+
+                val out = sock.getOutputStream()
+                when (rawPath) {
+                    "/", "/index.html" -> servePlayerHtml(out)
+                    "/status" -> serveStatusJson(out)
+                    "/media" -> serveMediaFile(out, method == "HEAD", rangeHeader)
+                    else -> sendSimple(out, "404 Not Found", "text/plain; charset=utf-8", "Not Found".toByteArray())
+                }
+            } catch (_: Exception) {
+                // Client disconnected mid-stream (normal on seek/close)
+            }
+        }
+    }
+
+    private fun serveStatusJson(out: OutputStream) {
+        val escapedTitle = currentTitle
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val json = """{"version":${mediaVersion.get()},"title":"$escapedTitle","isAudio":$currentIsAudio,"startSec":$startPositionSec,"cmdSeq":${cmdSeq.get()},"cmd":"$lastCmd"}"""
+        sendSimple(out, "200 OK", "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun servePlayerHtml(out: OutputStream) {
+        val safeTitle = currentTitle
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val mediaTag = if (currentIsAudio) {
+            """<audio id="player" controls autoplay playsinline preload="metadata" src="/media?v=${mediaVersion.get()}"></audio>"""
+        } else {
+            """<video id="player" controls autoplay playsinline preload="metadata" src="/media?v=${mediaVersion.get()}"></video>"""
+        }
+        val html = """
+            <!DOCTYPE html>
+            <html lang="de">
+            <head>
+              <meta charset="utf-8"/>
+              <meta name="viewport" content="width=device-width,initial-scale=1"/>
+              <title>$safeTitle · OfflineMedia Cast</title>
+              <style>
+                *{box-sizing:border-box}
+                body{margin:0;background:#0a0a0c;color:#f2f2f4;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+                header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;background:#101013;border-bottom:1px solid #26262c}
+                .title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+                .badge{font-size:11px;color:#a1a1aa;background:#1b1b20;border:1px solid #26262c;padding:4px 9px;border-radius:99px;flex-shrink:0}
+                main{flex:1;display:flex;align-items:center;justify-content:center;padding:12px}
+                video{width:100%;max-width:1280px;max-height:calc(100vh - 88px);background:#000;border-radius:12px;outline:none}
+                audio{width:100%;max-width:520px}
+              </style>
+            </head>
+            <body>
+              <header>
+                <div class="title" id="title">$safeTitle</div>
+                <div class="badge">OfflineMedia · WLAN-Stream</div>
+              </header>
+              <main>$mediaTag</main>
+              <script>
+                const p = document.getElementById('player');
+                const startSec = $startPositionSec;
+                let curVersion = ${mediaVersion.get()};
+                let lastCmdSeq = ${cmdSeq.get()};
+                let soughtInitial = false;
+                p.addEventListener('loadedmetadata', () => {
+                  if (!soughtInitial && startSec > 2 && p.duration && startSec < p.duration - 3) {
+                    p.currentTime = startSec;
+                    soughtInitial = true;
+                  }
+                });
+                setInterval(async () => {
+                  try {
+                    const r = await fetch('/status', {cache: 'no-store'});
+                    const s = await r.json();
+                    if (s.version !== curVersion) {
+                      location.reload();
+                      return;
+                    }
+                    if (s.cmdSeq !== lastCmdSeq) {
+                      lastCmdSeq = s.cmdSeq;
+                      if (s.cmd === 'toggle') { if (p.paused) p.play().catch(()=>{}); else p.pause(); }
+                      else if (s.cmd === 'back15') { p.currentTime = Math.max(0, p.currentTime - 15); }
+                      else if (s.cmd === 'fwd15') { p.currentTime = Math.min(p.duration || 1e9, p.currentTime + 15); }
+                    }
+                  } catch (e) {}
+                }, 900);
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+        sendSimple(out, "200 OK", "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun serveMediaFile(out: OutputStream, headOnly: Boolean, rangeHeader: String?) {
+        val file = currentFile
+        if (file == null || !file.exists() || !file.isFile) {
+            sendSimple(out, "404 Not Found", "text/plain; charset=utf-8", "No active media".toByteArray())
+            return
+        }
+        val length = file.length()
+        val mime = guessMime(file.extension.lowercase())
+
+        var start = 0L
+        var end = (length - 1L).coerceAtLeast(0L)
+        var partial = false
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
+            val dash = spec.indexOf('-')
+            if (dash >= 0) {
+                val sPart = spec.substring(0, dash).trim()
+                val ePart = spec.substring(dash + 1).trim()
+                val parsedStart = sPart.toLongOrNull()
+                val parsedEnd = ePart.toLongOrNull()
+                if (parsedStart != null) {
+                    start = parsedStart.coerceIn(0L, (length - 1L).coerceAtLeast(0L))
+                    if (parsedEnd != null) {
+                        end = parsedEnd.coerceIn(start, (length - 1L).coerceAtLeast(0L))
+                    }
+                    partial = true
+                } else if (parsedEnd != null) {
+                    start = (length - parsedEnd).coerceAtLeast(0L)
+                    partial = true
+                }
+            }
+        }
+
+        val contentLen = if (length == 0L) 0L else (end - start + 1L)
+        val sb = StringBuilder()
+        sb.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: $mime\r\n")
+        sb.append("Accept-Ranges: bytes\r\n")
+        sb.append("Content-Length: $contentLen\r\n")
+        if (partial) {
+            sb.append("Content-Range: bytes $start-$end/$length\r\n")
+        }
+        sb.append("Cache-Control: no-store\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        out.flush()
+        if (headOnly || contentLen <= 0L) return
+
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            val buf = ByteArray(65_536)
+            var remaining = contentLen
+            while (remaining > 0L && running) {
+                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                val n = raf.read(buf, 0, toRead)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+            out.flush()
+        }
+    }
+
+    private fun sendSimple(out: OutputStream, status: String, contentType: String, body: ByteArray) {
+        val header = "HTTP/1.1 $status\r\n" +
+            "Content-Type: $contentType\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun guessMime(ext: String): String = when (ext) {
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "mov" -> "video/quicktime"
+        "mp3" -> "audio/mpeg"
+        "m4a", "m4b" -> "audio/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "wav" -> "audio/wav"
+        else -> "application/octet-stream"
+    }
+
+    private fun parseDeviceLabel(ua: String): String {
+        val u = ua.lowercase()
+        return when {
+            "ipad" in u -> "iPad"
+            "iphone" in u -> "iPhone"
+            "macintosh" in u || "mac os" in u -> "Mac"
+            "windows" in u -> "Windows-PC"
+            "android" in u -> "Android"
+            "smart-tv" in u || "tizen" in u || "web0s" in u -> "Smart-TV"
+            "linux" in u -> "Laptop / Linux"
+            else -> "Browser"
+        }
+    }
+
+    fun findLocalIpv4(): String? {
+        var fallback: String? = null
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (iface in ifaces.toList()) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                for (addr in iface.inetAddresses.toList()) {
+                    if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                    val ip = addr.hostAddress ?: continue
+                    if (name.startsWith("wlan") || name.startsWith("eth") || ip.startsWith("192.168.") || ip.startsWith("10.")) {
+                        return ip
+                    }
+                    if (fallback == null) fallback = ip
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return fallback
+    }
+
+    fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap? {
+        return try {
+            val hints = mapOf(EncodeHintType.MARGIN to 1)
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(sizePx * sizePx)
+            for (y in 0 until sizePx) {
+                val offset = y * sizePx
+                for (x in 0 until sizePx) {
+                    pixels[offset + x] = if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE
+                }
+            }
+            bmp.setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+            bmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

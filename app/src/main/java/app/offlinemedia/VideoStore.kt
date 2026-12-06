@@ -1,7 +1,15 @@
 package app.offlinemedia
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.ceil
@@ -63,6 +71,10 @@ object VideoStore {
     private const val KEY_SKIP_FORWARD_SEC = "skip_forward_seconds" // 5, 10, 15, 30
     private const val KEY_CONFIRM_MARK_WATCHED = "confirm_mark_watched"
     private const val KEY_HOLD_FOR_2X = "hold_for_2x_enabled"
+    private const val KEY_LOW_VIDEO_HOURS = "low_video_hours_threshold"
+    private const val KEY_LOW_VIDEO_NOTIFIED = "low_video_notified"
+    private const val CHANNEL_LOW_VIDEO = "low_video_supply"
+    private const val NOTIF_ID_LOW_VIDEO = 4102
 
     const val YOUTUBE_ROOT_PATH = "/storage/emulated/0/Movies/YouTube"
     private const val EVENTS_FILE_NAME = ".offlinemedia-events.json"
@@ -74,6 +86,13 @@ object VideoStore {
     )
 
     val SKIP_OPTIONS = listOf(5, 10, 15, 30)
+    val LOW_VIDEO_HOURS_OPTIONS = listOf(
+        0 to "Aus",
+        1 to "1 Std.",
+        2 to "2 Std.",
+        5 to "5 Std.",
+        10 to "10 Std.",
+    )
     val DELETE_DELAY_OPTIONS = listOf(
         0 to "Sofort",
         2 to "2 Tage",
@@ -135,6 +154,94 @@ object VideoStore {
 
     fun setHoldFor2xEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_HOLD_FOR_2X, enabled).apply()
+    }
+
+    /** 0 = Aus, sonst Stunden-Schwelle für Benachrichtigung bei wenig Videomaterial (Standard: 2). */
+    fun getLowVideoHoursThreshold(context: Context): Int =
+        prefs(context).getInt(KEY_LOW_VIDEO_HOURS, 2).coerceIn(0, 48)
+
+    fun setLowVideoHoursThreshold(context: Context, hours: Int) {
+        prefs(context).edit()
+            .putInt(KEY_LOW_VIDEO_HOURS, hours.coerceIn(0, 48))
+            .putBoolean(KEY_LOW_VIDEO_NOTIFIED, false)
+            .apply()
+    }
+
+    fun remainingUnwatchedVideoMs(items: List<VideoItem>): Long =
+        items.asSequence()
+            .filter { it.kind == MediaKind.VIDEO && !it.isWatched && it.durationMs > 0L }
+            .sumOf { (it.durationMs - it.positionMs).coerceAtLeast(0L) }
+
+    fun formatHoursMinutes(ms: Long): String {
+        val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+        val h = totalMin / 60L
+        val m = totalMin % 60L
+        return when {
+            h > 0L && m > 0L -> "$h Std. $m Min."
+            h > 0L -> "$h Std."
+            else -> "$m Min."
+        }
+    }
+
+    fun checkAndNotifyLowVideoSupply(context: Context, knownItems: List<VideoItem>? = null) {
+        val thresholdHours = getLowVideoHoursThreshold(context)
+        if (thresholdHours <= 0) return
+        val items = knownItems ?: scanVideos(context)
+        val remMs = remainingUnwatchedVideoMs(items)
+        val thresholdMs = thresholdHours * 3_600_000L
+        val p = prefs(context)
+        if (remMs >= thresholdMs) {
+            if (p.getBoolean(KEY_LOW_VIDEO_NOTIFIED, false)) {
+                p.edit().putBoolean(KEY_LOW_VIDEO_NOTIFIED, false).apply()
+            }
+            return
+        }
+        if (p.getBoolean(KEY_LOW_VIDEO_NOTIFIED, false)) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                CHANNEL_LOW_VIDEO,
+                "Video-Vorrat",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Benachrichtigt dich, wenn nur noch wenig ungeschautes Videomaterial übrig ist."
+            }
+            nm.createNotificationChannel(ch)
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_LOW_VIDEO,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val body = if (remMs < 60_000L) {
+            "Keine ungeschauten Videos mehr auf dem Handy – Zeit für Nachschub."
+        } else {
+            "Nur noch ${formatHoursMinutes(remMs)} ungeschaute Videos übrig – Zeit für Nachschub."
+        }
+        val notif = NotificationCompat.Builder(context, CHANNEL_LOW_VIDEO)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Wenig Videomaterial übrig")
+            .setContentText(body)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching {
+            nm.notify(NOTIF_ID_LOW_VIDEO, notif)
+            p.edit().putBoolean(KEY_LOW_VIDEO_NOTIFIED, true).apply()
+        }
     }
 
     fun getPlaybackSpeed(context: Context): Float =
@@ -231,16 +338,19 @@ object VideoStore {
         }
 
         val delayDays = getDeleteDelayDays(context)
-        if (delayDays == 0) {
+        val deleted = if (delayDays == 0) {
             deleteVideoAndSidecars(context, file, key)
-            return true
+            true
+        } else {
+            prefs(context).edit()
+                .putLong("watched_$key", System.currentTimeMillis())
+                .putString("rating_$key", effectiveRating.wireValue)
+                .remove("pos_$key")
+                .apply()
+            false
         }
-        prefs(context).edit()
-            .putLong("watched_$key", System.currentTimeMillis())
-            .putString("rating_$key", effectiveRating.wireValue)
-            .remove("pos_$key")
-            .apply()
-        return false
+        Thread { runCatching { checkAndNotifyLowVideoSupply(context.applicationContext) } }.start()
+        return deleted
     }
 
     fun unmarkWatched(context: Context, key: String, file: File? = null) {

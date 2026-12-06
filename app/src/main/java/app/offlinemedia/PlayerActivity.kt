@@ -17,6 +17,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import android.app.PictureInPictureParams
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -30,6 +32,7 @@ import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -41,6 +44,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -66,6 +70,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,9 +80,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Headphones
@@ -85,6 +92,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SlowMotionVideo
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.AlertDialog
@@ -122,6 +132,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,7 +163,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private enum class GestureMode { NONE, PINCH, PAN, BRIGHTNESS, VOLUME, IGNORED }
+private enum class GestureMode { NONE, HOLD_SPEED, PINCH, PAN, BRIGHTNESS, VOLUME, IGNORED }
 
 class PlayerActivity : ComponentActivity() {
 
@@ -164,6 +175,7 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_THUMBNAIL_PATH = "thumbnail_path"
         const val EXTRA_IS_AUDIO = "is_audio"
         private val SPEED_OPTIONS = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        private val HOLD_SPEED_STEPS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
     }
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -175,12 +187,19 @@ class PlayerActivity : ComponentActivity() {
     private var positionMs by mutableLongStateOf(0L)
     private var durationMs by mutableLongStateOf(0L)
     private var currentSpeed by mutableFloatStateOf(1.0f)
-    private var isTemp2x by mutableStateOf(false)
+    private var tempHoldSpeed by mutableStateOf<Float?>(null)
+    private var tempHoldScrubbing by mutableStateOf(false)
     private var isInPip by mutableStateOf(false)
 
     private var showSleepDialog by mutableStateOf(false)
+    private var pausedForSettings = false
+    private var showCastOverlay by mutableStateOf(false)
+    private var castActive by mutableStateOf(LocalCastServer.isRunning())
+    private var castUrl by mutableStateOf<String?>(LocalCastServer.getUrl())
+    private var castClientLabel by mutableStateOf("")
     private var showMarkWatchedConfirm by mutableStateOf(false)
     private var sleepLabel by mutableStateOf<String?>(PlaybackService.getSleepTimerLabel())
+    private var sleepSelectedMinutes by mutableIntStateOf(PlaybackService.getSleepTimerSelectedMinutes())
 
     // Endscreen, Rating & Suggestions
     private var showEndscreen by mutableStateOf(false)
@@ -203,8 +222,8 @@ class PlayerActivity : ComponentActivity() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
             isPlaying = playing
-            if (!playing && isTemp2x) {
-                stopTemp2x()
+            if (!playing && tempHoldSpeed != null) {
+                stopTempSpeed()
             }
         }
 
@@ -214,7 +233,7 @@ class PlayerActivity : ComponentActivity() {
                 positionMs = mc.currentPosition.coerceAtLeast(0L)
             }
             if (playbackState == Player.STATE_ENDED) {
-                stopTemp2x()
+                stopTempSpeed()
                 val meta = activeMeta
                 if (meta != null) {
                     val savedRating = VideoStore.getRating(this@PlayerActivity, meta.relativePath)
@@ -264,6 +283,12 @@ class PlayerActivity : ComponentActivity() {
                     }
                     if (sleepTick % 10 == 0) {
                         sleepLabel = PlaybackService.getSleepTimerLabel()
+                        sleepSelectedMinutes = PlaybackService.getSleepTimerSelectedMinutes()
+                    }
+                    if (sleepTick % 3 == 0 && LocalCastServer.isRunning()) {
+                        castActive = true
+                        castUrl = LocalCastServer.getUrl()
+                        castClientLabel = LocalCastServer.getClientLabel()
                     }
                     sleepTick++
                     delay(400L)
@@ -293,9 +318,15 @@ class PlayerActivity : ComponentActivity() {
                 positionMs = positionMs,
                 durationMs = durationMs,
                 speed = currentSpeed,
-                isTemp2x = isTemp2x,
+                tempHoldSpeed = tempHoldSpeed,
+                tempHoldScrubbing = tempHoldScrubbing,
                 sleepLabel = sleepLabel,
+                sleepSelectedMinutes = sleepSelectedMinutes,
                 showSleepDialog = showSleepDialog,
+                showCastOverlay = showCastOverlay,
+                castActive = castActive,
+                castUrl = castUrl,
+                castClientLabel = castClientLabel,
                 showMarkWatchedConfirm = showMarkWatchedConfirm,
                 controlsVisible = controlsVisible && !isInPip && !showEndscreen,
                 isInPip = isInPip,
@@ -349,9 +380,19 @@ class PlayerActivity : ComponentActivity() {
                     val targetVol = (clamped * maxVol).roundToInt().coerceIn(0, maxVol)
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                 },
-                onStartTemp2x = { startTemp2x() },
-                onStopTemp2x = { stopTemp2x() },
+                onStartTempSpeed = { startTempSpeed(it) },
+                onUpdateHoldSpeed = { spd -> updateHoldSpeed(spd) },
+                onCommitHoldSpeed = { spd -> commitHoldSpeed(spd) },
+                onStopTempSpeed = { stopTempSpeed() },
                 onBack = { finish() },
+                onOpenCast = { openCastOverlay() },
+                onDismissCast = {
+                    showCastOverlay = false
+                    hideSystemBars()
+                },
+                onStopCast = { stopCasting() },
+                onCastCommand = { cmd -> LocalCastServer.sendRemoteCommand(cmd) },
+                onOpenSystemCast = { openSystemCastSettings() },
                 onEnterPip = { enterPipIfSupported() },
                 onCycleSpeed = { cycleSpeed() },
                 onSelectSpeed = { setSpeed(it) },
@@ -359,10 +400,11 @@ class PlayerActivity : ComponentActivity() {
                     if (secs < 0) { skipBackSeconds = -secs; VideoStore.setSkipBackSeconds(this, -secs) }
                     else { skipForwardSeconds = secs; VideoStore.setSkipForwardSeconds(this, secs) }
                 },
-                onOpenSleepTimer = { showSleepDialog = true },
+                onOpenSleepTimer = { openPlaybackSettings() },
                 onSelectSleepMinutes = { mins ->
                     PlaybackService.setSleepTimerMinutes(mins)
                     sleepLabel = PlaybackService.getSleepTimerLabel()
+                    sleepSelectedMinutes = PlaybackService.getSleepTimerSelectedMinutes()
                     val toastText = when {
                         mins == 0 -> "Sleep-Timer aus"
                         mins < 0 -> "Sleep-Timer: Ende der Folge"
@@ -370,10 +412,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                     Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
                 },
-                onDismissSleepDialog = {
-                    showSleepDialog = false
-                    hideSystemBars()
-                },
+                onDismissSleepDialog = { closePlaybackSettings() },
                 onRequestMarkWatched = {
                     if (confirmMarkWatched) {
                         showMarkWatchedConfirm = true
@@ -450,7 +489,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onPause() {
         PlaybackService.isPlayerActivityForeground = false
-        stopTemp2x()
+        stopTempSpeed()
         super.onPause()
     }
 
@@ -460,9 +499,14 @@ class PlayerActivity : ComponentActivity() {
         val newMeta = extractMetaFromIntent(intent)
         if (newMeta != null) {
             activeMeta = newMeta
+            showSleepDialog = false
+            pausedForSettings = false
             showEndscreen = false
             endPromptDismissed = false
             currentRating = VideoStore.getRating(this, newMeta.relativePath)
+            if (LocalCastServer.isRunning()) {
+                LocalCastServer.updateMedia(File(newMeta.filePath), newMeta.title, newMeta.isAudio, 0L)
+            }
             controller?.let { startOrResumePlayback(it, newMeta) }
         }
     }
@@ -492,12 +536,19 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        stopTemp2x()
+        stopTempSpeed()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         controller = null
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            LocalCastServer.stop()
+        }
+        super.onDestroy()
     }
 
     private fun reloadSettings() {
@@ -554,7 +605,7 @@ class PlayerActivity : ComponentActivity() {
                 controlsVisible = false
                 return
             }
-            if (!mc.isPlaying) {
+            if (!mc.isPlaying && !showSleepDialog && !showCastOverlay) {
                 mc.play()
             }
             return
@@ -586,7 +637,7 @@ class PlayerActivity : ComponentActivity() {
     private fun setSpeed(value: Float) {
         currentSpeed = value
         VideoStore.setPlaybackSpeed(this, value)
-        if (!isTemp2x) controller?.playbackParameters = PlaybackParameters(value)
+        if (tempHoldSpeed == null) controller?.playbackParameters = PlaybackParameters(value)
     }
 
     private fun cycleSpeed() {
@@ -594,28 +645,105 @@ class PlayerActivity : ComponentActivity() {
         val next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.size]
         currentSpeed = next
         VideoStore.setPlaybackSpeed(this, next)
-        if (!isTemp2x) {
+        if (tempHoldSpeed == null) {
             controller?.playbackParameters = PlaybackParameters(next)
         }
     }
 
-    private fun startTemp2x() {
-        if (!holdFor2xEnabled || isTemp2x) return
+    private fun startTempSpeed(targetSpeed: Float) {
+        if (!holdFor2xEnabled || tempHoldSpeed != null) return
         val mc = controller ?: return
         if (!mc.isPlaying) return
-        isTemp2x = true
-        mc.playbackParameters = PlaybackParameters(2.0f)
+        tempHoldSpeed = targetSpeed
+        tempHoldScrubbing = false
+        mc.playbackParameters = PlaybackParameters(targetSpeed)
     }
 
-    private fun stopTemp2x() {
-        if (!isTemp2x) return
-        isTemp2x = false
+    private fun updateHoldSpeed(targetSpeed: Float) {
+        tempHoldSpeed = targetSpeed
+        tempHoldScrubbing = true
+        controller?.playbackParameters = PlaybackParameters(targetSpeed)
+    }
+
+    private fun commitHoldSpeed(targetSpeed: Float) {
+        tempHoldSpeed = null
+        tempHoldScrubbing = false
+        setSpeed(targetSpeed)
+    }
+
+    private fun stopTempSpeed() {
+        if (tempHoldSpeed == null) return
+        tempHoldSpeed = null
+        tempHoldScrubbing = false
         controller?.playbackParameters = PlaybackParameters(currentSpeed)
+    }
+
+    private fun openCastOverlay() {
+        val meta = activeMeta ?: return
+        val file = File(meta.filePath)
+        if (!file.exists()) {
+            Toast.makeText(this, "Datei nicht gefunden", Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopTempSpeed()
+        controller?.let { mc -> if (mc.isPlaying) mc.pause() }
+        val posSec = (controller?.currentPosition ?: positionMs).coerceAtLeast(0L) / 1000L
+        val url = LocalCastServer.start(file, meta.title, meta.isAudio, posSec)
+        castActive = LocalCastServer.isRunning()
+        castUrl = url
+        castClientLabel = LocalCastServer.getClientLabel()
+        showCastOverlay = true
+    }
+
+    private fun stopCasting() {
+        LocalCastServer.stop()
+        castActive = false
+        castUrl = null
+        castClientLabel = ""
+        showCastOverlay = false
+        hideSystemBars()
+    }
+
+    private fun openSystemCastSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Kein Drahtlos-Display-Menü auf diesem Gerät gefunden", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openPlaybackSettings() {
+        stopTempSpeed()
+        val mc = controller
+        if (mc != null && mc.isPlaying) {
+            pausedForSettings = true
+            mc.pause()
+        } else {
+            pausedForSettings = false
+        }
+        sleepLabel = PlaybackService.getSleepTimerLabel()
+        sleepSelectedMinutes = PlaybackService.getSleepTimerSelectedMinutes()
+        showSleepDialog = true
+    }
+
+    private fun closePlaybackSettings() {
+        showSleepDialog = false
+        if (pausedForSettings) {
+            pausedForSettings = false
+            controller?.let { mc ->
+                if (mc.playbackState != Player.STATE_ENDED && !showEndscreen) {
+                    mc.play()
+                }
+            }
+        }
+        hideSystemBars()
     }
 
     private fun markWatchedAndShowEndscreen() {
         val meta = activeMeta ?: return
-        stopTemp2x()
+        showSleepDialog = false
+        pausedForSettings = false
+        stopTempSpeed()
         controller?.pause()
         controller?.stop()
         controller?.clearMediaItems()
@@ -665,6 +793,9 @@ class PlayerActivity : ComponentActivity() {
         endPromptDismissed = false
         controlsVisible = true
         currentRating = VideoStore.getRating(this, nextMeta.relativePath)
+        if (LocalCastServer.isRunning()) {
+            LocalCastServer.updateMedia(File(nextMeta.filePath), nextMeta.title, nextMeta.isAudio, 0L)
+        }
         controller?.let { startOrResumePlayback(it, nextMeta) }
     }
 
@@ -695,7 +826,11 @@ class PlayerActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
-        if (!isInPictureInPictureMode) {
+        if (isInPictureInPictureMode) {
+            showSleepDialog = false
+            showCastOverlay = false
+            pausedForSettings = false
+        } else {
             hideSystemBars()
             if (controller?.playbackState == Player.STATE_ENDED && activeMeta != null) {
                 showEndscreen = true
@@ -723,9 +858,15 @@ private fun PlayerScreen(
     positionMs: Long,
     durationMs: Long,
     speed: Float,
-    isTemp2x: Boolean,
+    tempHoldSpeed: Float?,
+    tempHoldScrubbing: Boolean,
     sleepLabel: String?,
+    sleepSelectedMinutes: Int,
     showSleepDialog: Boolean,
+    showCastOverlay: Boolean,
+    castActive: Boolean,
+    castUrl: String?,
+    castClientLabel: String,
     showMarkWatchedConfirm: Boolean,
     controlsVisible: Boolean,
     isInPip: Boolean,
@@ -746,9 +887,16 @@ private fun PlayerScreen(
     onSeekRelative: (Long) -> Unit,
     onSetBrightness: (Float) -> Unit,
     onSetVolume: (Float) -> Unit,
-    onStartTemp2x: () -> Unit,
-    onStopTemp2x: () -> Unit,
+    onStartTempSpeed: (Float) -> Unit,
+    onUpdateHoldSpeed: (Float) -> Unit,
+    onCommitHoldSpeed: (Float) -> Unit,
+    onStopTempSpeed: () -> Unit,
     onBack: () -> Unit,
+    onOpenCast: () -> Unit,
+    onDismissCast: () -> Unit,
+    onStopCast: () -> Unit,
+    onCastCommand: (String) -> Unit,
+    onOpenSystemCast: () -> Unit,
     onEnterPip: () -> Unit,
     onCycleSpeed: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -794,12 +942,16 @@ private fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.5s while playing (stay visible when paused or scrubbing)
-    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, interactionNonce, showEndscreen) {
-        if (controlsVisible && isPlaying && !isScrubbing && !showEndscreen) {
+    // Auto-hide controls after 3.5s while playing (stay visible when paused, scrubbing, or in settings/cast)
+    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, interactionNonce, showEndscreen, showSleepDialog, showCastOverlay) {
+        if (controlsVisible && isPlaying && !isScrubbing && !showEndscreen && !showSleepDialog && !showCastOverlay) {
             delay(3500L)
             onSetControlsVisible(false)
         }
+    }
+
+    BackHandler(enabled = showSleepDialog || showCastOverlay) {
+        if (showCastOverlay) onDismissCast() else onDismissSleepDialog()
     }
 
     // Auto-clear double-tap seek indicator
@@ -976,15 +1128,26 @@ private fun PlayerScreen(
                             val touchSlop = viewConfiguration.touchSlop
 
                             var mode = GestureMode.NONE
-                            var started2x = false
+                            var startedTempSpeed = false
+                            var holdSwipedToSave = false
+                            val holdSteps = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                            var holdAnchorX = downPos.x
+                            var latestFingerX = downPos.x
+                            var holdBaseIdx = if (isRightHalf) holdSteps.lastIndex else 0
+                            var holdCurrentIdx = holdBaseIdx
                             var holdJob: Job? = null
 
-                            if (latestHold2x && isRightHalf && latestIsPlaying && latestZoom <= 1.05f) {
+                            if (latestHold2x && latestIsPlaying && latestZoom <= 1.05f) {
+                                val initialIdx = if (isRightHalf) holdSteps.lastIndex else 0
                                 holdJob = scope.launch {
                                     delay(300L)
                                     if (mode == GestureMode.NONE) {
-                                        started2x = true
-                                        onStartTemp2x()
+                                        mode = GestureMode.HOLD_SPEED
+                                        startedTempSpeed = true
+                                        holdAnchorX = latestFingerX
+                                        holdBaseIdx = initialIdx
+                                        holdCurrentIdx = initialIdx
+                                        onStartTempSpeed(holdSteps[initialIdx])
                                     }
                                 }
                             }
@@ -997,14 +1160,15 @@ private fun PlayerScreen(
 
                                     if (pressed.size >= 2 && !latestIsAudio) {
                                         holdJob?.cancel()
-                                        if (started2x) {
-                                            started2x = false
-                                            onStopTemp2x()
+                                        if (startedTempSpeed) {
+                                            startedTempSpeed = false
+                                            holdSwipedToSave = false
+                                            onStopTempSpeed()
                                         }
                                         mode = GestureMode.PINCH
                                         val zoomFactor = event.calculateZoom()
                                         val panDelta = event.calculatePan()
-                                        val newScale = (latestZoom * zoomFactor).coerceIn(1.0f, 4.0f)
+                                        val newScale = (latestZoom * zoomFactor).coerceIn(1.0f, 10.0f)
                                         zoomScale = if (newScale < 1.03f) 1.0f else newScale
                                         panOffset = clampPan(latestPan + panDelta, zoomScale, latestSize)
                                         event.changes.forEach { it.consume() }
@@ -1017,16 +1181,40 @@ private fun PlayerScreen(
                                     }
 
                                     val change = pressed.first()
+                                    latestFingerX = change.position.x
+
+                                    if (mode == GestureMode.HOLD_SPEED) {
+                                        val dxHold = change.position.x - holdAnchorX
+                                        val deadzonePx = (width * 0.09f).coerceIn(84f, 130f)
+                                        val stepPx = (width * 0.075f).coerceIn(56f, 96f)
+                                        if (!holdSwipedToSave) {
+                                            if (abs(dxHold) >= deadzonePx) {
+                                                val dir = if (dxHold > 0f) 1 else -1
+                                                val nextIdx = (holdBaseIdx + dir).coerceIn(0, holdSteps.lastIndex)
+                                                holdSwipedToSave = true
+                                                holdAnchorX = change.position.x
+                                                holdBaseIdx = nextIdx
+                                                holdCurrentIdx = nextIdx
+                                                onUpdateHoldSpeed(holdSteps[nextIdx])
+                                            }
+                                        } else {
+                                            val shift = (dxHold / stepPx).toInt()
+                                            val newIdx = (holdBaseIdx + shift).coerceIn(0, holdSteps.lastIndex)
+                                            if (newIdx != holdCurrentIdx) {
+                                                holdCurrentIdx = newIdx
+                                                onUpdateHoldSpeed(holdSteps[newIdx])
+                                            }
+                                        }
+                                        change.consume()
+                                        continue
+                                    }
+
                                     val dx = change.position.x - downPos.x
                                     val dy = change.position.y - downPos.y
                                     val dist = hypot(dx, dy)
 
                                     if (mode == GestureMode.NONE && dist > touchSlop) {
                                         holdJob?.cancel()
-                                        if (started2x) {
-                                            started2x = false
-                                            onStopTemp2x()
-                                        }
                                         mode = when {
                                             latestZoom > 1.05f && !latestIsAudio -> GestureMode.PAN
                                             abs(dy) > abs(dx) * 1.1f -> {
@@ -1066,8 +1254,12 @@ private fun PlayerScreen(
                                 }
                             } finally {
                                 holdJob?.cancel()
-                                if (started2x) {
-                                    onStopTemp2x()
+                                if (startedTempSpeed) {
+                                    if (holdSwipedToSave) {
+                                        onCommitHoldSpeed(holdSteps[holdCurrentIdx])
+                                    } else {
+                                        onStopTempSpeed()
+                                    }
                                 }
                             }
 
@@ -1080,7 +1272,7 @@ private fun PlayerScreen(
                                 return@awaitEachGesture
                             }
 
-                            if (mode != GestureMode.NONE || started2x) {
+                            if (mode != GestureMode.NONE || startedTempSpeed) {
                                 return@awaitEachGesture
                             }
 
@@ -1122,37 +1314,79 @@ private fun PlayerScreen(
             )
         }
 
-        // 4. Temporary 2x hold pill (calm monochrome glass)
+        // 4. Temporary hold / scrub speed pill (hold right = 2x, hold left = 0.5x, slide left/right to scrub & save)
+        val activeTempSpeed = tempHoldSpeed
         AnimatedVisibility(
-            visible = isTemp2x && !isInPip && !showEndscreen,
+            visible = activeTempSpeed != null && !isInPip && !showEndscreen,
             enter = fadeIn() + scaleIn(initialScale = 0.92f),
             exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 18.dp)
+                .displayCutoutPadding()
+                .padding(top = 18.dp, start = 12.dp, end = 12.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xB8000000))
-                    .border(0.75.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = "2x",
-                    color = MinimalColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Icon(
-                    imageVector = Icons.Default.FastForward,
-                    contentDescription = null,
-                    tint = MinimalColors.TextPrimary,
-                    modifier = Modifier.size(15.dp)
-                )
+            val spd = activeTempSpeed ?: 1.0f
+            if (tempHoldScrubbing) {
+                val steps = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xD60A0A0C))
+                        .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    steps.forEach { s ->
+                        val active = abs(s - spd) < 0.01f
+                        val lbl = if (s % 1f == 0f) "${s.toInt()}x" else "${s}x"
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) MinimalColors.PillActiveBg else Color.Transparent)
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (active) MinimalColors.PillActiveFg else Color(0x99FFFFFF),
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val isFast = spd > 1.0f
+                val lbl = if (spd % 1f == 0f) "${spd.toInt()}x" else "${spd}x"
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xC4000000))
+                        .border(0.75.dp, Color(0x2EFFFFFF), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = lbl,
+                        color = MinimalColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = if (isFast) Icons.Default.FastForward else Icons.Default.SlowMotionVideo,
+                        contentDescription = null,
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (isFast) "← wischen" else "wischen →",
+                        color = Color(0x99FFFFFF),
+                        fontSize = 11.sp,
+                    )
+                }
             }
         }
 
@@ -1191,7 +1425,7 @@ private fun PlayerScreen(
             }
         }
 
-        // 6. Minimalist Vertical Brightness Rail (Left) — visible on swipe OR when controls visible
+        // 6. Minimalist Vertical Brightness Rail (Left) — respects camera cutout
         val showBrightnessBar = !isInPip && !showEndscreen && (controlsVisible || activeSwipeHud == "brightness")
         AnimatedVisibility(
             visible = showBrightnessBar,
@@ -1199,6 +1433,7 @@ private fun PlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.CenterStart)
+                .displayCutoutPadding()
                 .padding(start = 10.dp)
         ) {
             VerticalMinimalRail(
@@ -1212,7 +1447,7 @@ private fun PlayerScreen(
             )
         }
 
-        // 7. Minimalist Vertical Volume Rail (Right) — visible on swipe OR when controls visible
+        // 7. Minimalist Vertical Volume Rail (Right) — respects camera cutout
         val showVolumeBar = !isInPip && !showEndscreen && (controlsVisible || activeSwipeHud == "volume")
         AnimatedVisibility(
             visible = showVolumeBar,
@@ -1220,6 +1455,7 @@ private fun PlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
+                .displayCutoutPadding()
                 .padding(end = 10.dp)
         ) {
             VerticalMinimalRail(
@@ -1249,6 +1485,7 @@ private fun PlayerScreen(
                         )
                     )
                     .statusBarsPadding()
+                    .displayCutoutPadding()
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1323,6 +1560,18 @@ private fun PlayerScreen(
                             Text(sleepLabel, color = MinimalColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
+                }
+
+                IconButton(onClick = {
+                    interactionNonce++
+                    onOpenCast()
+                }) {
+                    Icon(
+                        imageVector = if (castActive) Icons.Default.CastConnected else Icons.Default.Cast,
+                        contentDescription = "Auf anderes Gerät streamen",
+                        tint = if (castActive) Color(0xFF4ADE80) else Color(0xCCFFFFFF),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
 
                 if (meta?.isAudio != true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1551,6 +1800,7 @@ private fun PlayerScreen(
                         )
                     )
                     .navigationBarsPadding()
+                    .displayCutoutPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 val displayPos = if (isScrubbing) scrubPositionMs else positionMs
@@ -1609,67 +1859,54 @@ private fun PlayerScreen(
             }
         }
 
-        // 14. Playback settings (gear)
-        if (showSleepDialog) {
-            @Composable
-            fun Chips(options: List<Pair<String, Boolean>>, onClick: (Int) -> Unit) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    options.forEachIndexed { i, (label, selected) ->
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onClick(i) },
-                            label = { Text(label, fontSize = 13.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MinimalColors.Surface,
-                                labelColor = MinimalColors.TextPrimary,
-                                selectedContainerColor = MinimalColors.PillActiveBg,
-                                selectedLabelColor = MinimalColors.PillActiveFg
-                            ),
-                            border = null
-                        )
-                    }
-                }
-            }
-            @Composable
-            fun Label(text: String) = Text(text, color = MinimalColors.TextMuted, fontSize = 12.sp)
+        // 14. Playback settings overlay (spacious 2-column in landscape, stacked card in portrait)
+        AnimatedVisibility(
+            visible = showSleepDialog && !isInPip && !showEndscreen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            PlaybackSettingsOverlay(
+                speed = speed,
+                sleepLabel = sleepLabel,
+                sleepSelectedMinutes = sleepSelectedMinutes,
+                skipBackSeconds = skipBackSeconds,
+                skipForwardSeconds = skipForwardSeconds,
+                onSelectSpeed = onSelectSpeed,
+                onSelectSleepMinutes = onSelectSleepMinutes,
+                onSelectSkip = onSelectSkip,
+                onDismiss = onDismissSleepDialog,
+            )
+        }
 
-            AlertDialog(
-                onDismissRequest = onDismissSleepDialog,
-                containerColor = MinimalColors.SurfaceElevated,
-                titleContentColor = MinimalColors.TextPrimary,
-                textContentColor = MinimalColors.TextSecondary,
-                title = { Text("Wiedergabe", fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(
-                        Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Label("Geschwindigkeit")
-                        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-                        Chips(speeds.map { (if (it % 1f == 0f) "${it.toInt()}x" else "${it}x") to (it == speed) }) { onSelectSpeed(speeds[it]) }
-
-                        Label("Sleep-Timer")
-                        val sleeps = listOf(0 to "Aus", 15 to "15 Min", 30 to "30 Min", 45 to "45 Min", 60 to "60 Min", -1 to "Ende der Folge")
-                        Chips(sleeps.map { (mins, label) ->
-                            label to when {
-                                mins == 0 -> sleepLabel == null
-                                mins < 0 -> sleepLabel == "Ende"
-                                else -> false
-                            }
-                        }) { onSelectSleepMinutes(sleeps[it].first) }
-
-                        val skips = listOf(5, 10, 15, 30)
-                        Label("Zurückspringen")
-                        Chips(skips.map { "${it}s" to (it == skipBackSeconds) }) { onSelectSkip(-skips[it]) }
-                        Label("Vorspringen")
-                        Chips(skips.map { "${it}s" to (it == skipForwardSeconds) }) { onSelectSkip(skips[it]) }
-                    }
+        // 14b. Wi-Fi Cast / Stream overlay
+        AnimatedVisibility(
+            visible = showCastOverlay && !isInPip && !showEndscreen,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            CastOverlay(
+                title = meta?.title ?: "",
+                castUrl = castUrl,
+                clientLabel = castClientLabel,
+                onCopyUrl = { url ->
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("OfflineMedia Stream", url))
+                    Toast.makeText(context, "Link kopiert", Toast.LENGTH_SHORT).show()
                 },
-                confirmButton = {
-                    TextButton(onClick = onDismissSleepDialog) {
-                        Text("Fertig", color = MinimalColors.TextPrimary)
+                onShareUrl = { url ->
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, meta?.title ?: "OfflineMedia Stream")
+                        putExtra(Intent.EXTRA_TEXT, url)
                     }
-                }
+                    context.startActivity(Intent.createChooser(share, "Stream-Link teilen"))
+                },
+                onCastCommand = onCastCommand,
+                onOpenSystemCast = onOpenSystemCast,
+                onStop = onStopCast,
+                onDismiss = onDismissCast,
             )
         }
 
@@ -1710,6 +1947,587 @@ private fun PlayerScreen(
                     }
                 }
             )
+        }
+    }
+}
+
+/**
+ * Calm, spacious playback settings overlay.
+ * Uses a wide 2-column card in landscape and a clean single-column card in portrait
+ * so every option fits clearly without clipping.
+ */
+@Composable
+private fun PlaybackSettingsOverlay(
+    speed: Float,
+    sleepLabel: String?,
+    sleepSelectedMinutes: Int,
+    skipBackSeconds: Int,
+    skipForwardSeconds: Int,
+    onSelectSpeed: (Float) -> Unit,
+    onSelectSleepMinutes: (Int) -> Unit,
+    onSelectSkip: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f) }
+    val sleeps = remember {
+        listOf(
+            0 to "Aus",
+            15 to "15 Min",
+            30 to "30 Min",
+            45 to "45 Min",
+            60 to "60 Min",
+            -1 to "Folgenende",
+        )
+    }
+    val skips = remember { listOf(5, 10, 15, 30) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB3000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val isLandscape = maxWidth > maxHeight
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = if (isLandscape) 640.dp else 420.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MinimalColors.SurfaceElevated)
+                .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(18.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+        ) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Wiedergabe",
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MinimalColors.Surface)
+                        .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "Pausiert",
+                        color = MinimalColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MinimalColors.PillActiveBg)
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Fertig",
+                        color = MinimalColors.PillActiveFg,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(MinimalColors.Hairline)
+            )
+
+            @Composable
+            fun SpeedSection() {
+                SettingsSectionBlock(
+                    title = "Geschwindigkeit",
+                    badge = if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x",
+                ) {
+                    SettingsOptionGrid(
+                        options = speeds.map { v ->
+                            (if (v % 1f == 0f) "${v.toInt()}x" else "${v}x") to (v == speed)
+                        },
+                        columns = 4,
+                        onSelect = { onSelectSpeed(speeds[it]) },
+                    )
+                }
+            }
+
+            @Composable
+            fun SleepSection() {
+                val badge = when {
+                    sleepLabel == null -> null
+                    sleepLabel == "Ende" -> "Folgenende"
+                    else -> "Noch $sleepLabel"
+                }
+                SettingsSectionBlock(
+                    title = "Sleep-Timer",
+                    badge = badge,
+                ) {
+                    SettingsOptionGrid(
+                        options = sleeps.map { (mins, label) ->
+                            val selected = when {
+                                mins == 0 -> sleepLabel == null
+                                mins < 0 -> sleepLabel == "Ende"
+                                else -> sleepLabel != null && sleepSelectedMinutes == mins
+                            }
+                            label to selected
+                        },
+                        columns = 3,
+                        onSelect = { onSelectSleepMinutes(sleeps[it].first) },
+                    )
+                }
+            }
+
+            @Composable
+            fun SkipBackSection() {
+                SettingsSectionBlock(title = "Zurückspringen") {
+                    SettingsOptionGrid(
+                        options = skips.map { "${it}s" to (it == skipBackSeconds) },
+                        columns = 4,
+                        onSelect = { onSelectSkip(-skips[it]) },
+                    )
+                }
+            }
+
+            @Composable
+            fun SkipForwardSection() {
+                SettingsSectionBlock(title = "Vorspringen") {
+                    SettingsOptionGrid(
+                        options = skips.map { "${it}s" to (it == skipForwardSeconds) },
+                        columns = 4,
+                        onSelect = { onSelectSkip(skips[it]) },
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            SpeedSection()
+                            SkipBackSection()
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            SleepSection()
+                            SkipForwardSection()
+                        }
+                    }
+                } else {
+                    SpeedSection()
+                    SleepSection()
+                    SkipBackSection()
+                    SkipForwardSection()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionBlock(
+    title: String,
+    badge: String? = null,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                color = MinimalColors.TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    color = MinimalColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun SettingsOptionGrid(
+    options: List<Pair<String, Boolean>>,
+    columns: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.chunked(columns).forEachIndexed { rowIdx, rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                rowItems.forEachIndexed { colIdx, (label, selected) ->
+                    val index = rowIdx * columns + colIdx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) MinimalColors.PillActiveBg else MinimalColors.Surface)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (selected) MinimalColors.PillActiveBg else MinimalColors.Hairline,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clickable { onSelect(index) }
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) MinimalColors.PillActiveFg else MinimalColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                repeat(columns - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CastOverlay(
+    title: String,
+    castUrl: String?,
+    clientLabel: String,
+    onCopyUrl: (String) -> Unit,
+    onShareUrl: (String) -> Unit,
+    onCastCommand: (String) -> Unit,
+    onOpenSystemCast: () -> Unit,
+    onStop: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val qrBitmap = remember(castUrl) {
+        castUrl?.let { LocalCastServer.generateQrBitmap(it, 480)?.asImageBitmap() }
+    }
+    val connected = clientLabel.isNotBlank()
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB3000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val isLandscape = maxWidth > maxHeight
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = if (isLandscape) 640.dp else 420.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MinimalColors.SurfaceElevated)
+                .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(18.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+        ) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (connected) Icons.Default.CastConnected else Icons.Default.Cast,
+                    contentDescription = null,
+                    tint = if (connected) Color(0xFF4ADE80) else MinimalColors.TextPrimary,
+                    modifier = Modifier.size(19.dp),
+                )
+                Text(
+                    text = "Auf Gerät streamen",
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (connected) Color(0x264ADE80) else MinimalColors.Surface)
+                        .border(0.75.dp, if (connected) Color(0x554ADE80) else MinimalColors.Hairline, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (connected) "Verbunden · $clientLabel" else "Im WLAN bereit",
+                        color = if (connected) Color(0xFF86EFAC) else MinimalColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onStop) {
+                    Text("Beenden", color = MinimalColors.ProgressRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Ausblenden",
+                        tint = MinimalColors.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(MinimalColors.Hairline)
+            )
+
+            @Composable
+            fun QrBlock(sizeDp: androidx.compose.ui.unit.Dp) {
+                Box(
+                    modifier = Modifier
+                        .size(sizeDp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (qrBitmap != null) {
+                        Image(
+                            bitmap = qrBitmap,
+                            contentDescription = "QR-Code für Stream",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            text = "Kein WLAN",
+                            color = Color.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            @Composable
+            fun ControlsBlock(modifier: Modifier = Modifier) {
+                Column(
+                    modifier = modifier,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (title.isNotBlank()) {
+                        Text(
+                            text = title,
+                            color = MinimalColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (castUrl != null) {
+                        Text(
+                            text = "QR-Code mit Handy/iPad scannen oder Adresse am Laptop im Browser öffnen:",
+                            color = MinimalColors.TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MinimalColors.Surface)
+                                .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(10.dp))
+                                .clickable { onCopyUrl(castUrl) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = castUrl,
+                                color = MinimalColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Kopieren",
+                                tint = MinimalColors.TextSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(MinimalColors.Surface)
+                                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(9.dp))
+                                    .clickable { onShareUrl(castUrl) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Default.Share, null, tint = MinimalColors.TextPrimary, modifier = Modifier.size(15.dp))
+                                    Text("Teilen", color = MinimalColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(MinimalColors.Surface)
+                                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(9.dp))
+                                    .clickable(onClick = onOpenSystemCast),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Default.Tv, null, tint = MinimalColors.TextPrimary, modifier = Modifier.size(15.dp))
+                                    Text("TV / Display", color = MinimalColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+
+                        if (connected) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("back15" to "−15s", "toggle" to "Play / Pause", "fwd15" to "+15s").forEach { (cmd, label) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(if (cmd == "toggle") 1.4f else 1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (cmd == "toggle") MinimalColors.PillActiveBg else MinimalColors.Surface)
+                                            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(9.dp))
+                                            .clickable { onCastCommand(cmd) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (cmd == "toggle") MinimalColors.PillActiveFg else MinimalColors.TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Bitte verbinde das Handy mit dem WLAN, damit andere Geräte den Stream öffnen können.",
+                            color = MinimalColors.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        QrBlock(sizeDp = 152.dp)
+                        ControlsBlock(modifier = Modifier.weight(1f))
+                    }
+                } else {
+                    QrBlock(sizeDp = 180.dp)
+                    ControlsBlock(modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
     }
 }

@@ -155,7 +155,7 @@ class PdfActivity : ComponentActivity() {
         val bg = if (night) Color(0xFF111113) else Color(0xFF26262A)
         BoxWithConstraints(Modifier.fillMaxSize().background(bg)) {
             val widthPx = constraints.maxWidth
-            val quality = if (scale > 1.6f) 2 else 1
+            val quality = if (scale > 2.4f) 3 else if (scale > 1.5f) 2 else 1
 
             LazyColumn(
                 state = listState,
@@ -172,7 +172,7 @@ class PdfActivity : ComponentActivity() {
                                 val ev = awaitPointerEvent(PointerEventPass.Initial)
                                 val pressed = ev.changes.count { it.pressed }
                                 if (!textMode && pressed >= 2) {
-                                    scale = (scale * ev.calculateZoom()).coerceIn(1f, 4f)
+                                    scale = (scale * ev.calculateZoom()).coerceIn(1f, 10f)
                                     val m = (scale - 1f) * size.width / 2f
                                     offsetX = if (scale <= 1.01f) 0f else (offsetX + ev.calculatePan().x * scale).coerceIn(-m, m)
                                     ev.changes.forEach { it.consume() }

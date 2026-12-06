@@ -12,8 +12,8 @@ android {
         applicationId = "app.offlinemedia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
     }
 
     buildTypes {
@@ -54,4 +54,7 @@ dependencies {
 
     // Fast local image thumbnails
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    // Lightweight QR code encoder for Wi-Fi casting
+    implementation("com.google.zxing:core:3.5.3")
 }
