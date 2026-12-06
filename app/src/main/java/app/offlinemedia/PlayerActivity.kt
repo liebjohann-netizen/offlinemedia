@@ -46,6 +46,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -3012,14 +3013,28 @@ fun ThinSeekBar(
             .height(26.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
+                    // Don't seek on touch-down: a swipe up from the bottom edge (Android's
+                    // "go home" gesture) would otherwise jump to where the finger landed.
+                    // Only a horizontal drag or a short tap seeks.
                     val down = awaitFirstDown()
-                    down.consume()
-                    scrub((down.position.x / size.width).coerceIn(0f, 1f))
-                    horizontalDrag(down.id) { change ->
-                        change.consume()
-                        scrub((change.position.x / size.width).coerceIn(0f, 1f))
+                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    if (drag != null) {
+                        scrub((drag.position.x / size.width).coerceIn(0f, 1f))
+                        horizontalDrag(drag.id) { change ->
+                            change.consume()
+                            scrub((change.position.x / size.width).coerceIn(0f, 1f))
+                        }
+                        end()
+                    } else {
+                        val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                        val isTap = up != null && !up.isConsumed &&
+                            (up.position - down.position).getDistance() < viewConfiguration.touchSlop &&
+                            up.uptimeMillis - down.uptimeMillis < 400
+                        if (isTap) {
+                            scrub((down.position.x / size.width).coerceIn(0f, 1f))
+                            end()
+                        }
                     }
-                    end()
                 }
             }
     ) {
