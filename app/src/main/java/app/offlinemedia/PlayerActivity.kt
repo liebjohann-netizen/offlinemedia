@@ -2301,11 +2301,12 @@ private fun CastOverlay(
                     onClick = {},
                 )
         ) {
-            // Header
+            // Header (single-row in landscape, 2-line title+status in portrait so actions never wrap)
+            val statusText = if (connected) "Verbunden · $clientLabel" else "Im WLAN bereit"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2315,38 +2316,103 @@ private fun CastOverlay(
                     tint = if (connected) Color(0xFF4ADE80) else MinimalColors.TextPrimary,
                     modifier = Modifier.size(19.dp),
                 )
-                Text(
-                    text = "Auf Gerät streamen",
-                    color = MinimalColors.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (connected) Color(0x264ADE80) else MinimalColors.Surface)
-                        .border(0.75.dp, if (connected) Color(0x554ADE80) else MinimalColors.Hairline, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Auf Gerät streamen",
+                            color = MinimalColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (connected) Color(0x264ADE80) else MinimalColors.Surface)
+                                .border(0.75.dp, if (connected) Color(0x554ADE80) else MinimalColors.Hairline, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = statusText,
+                                color = if (connected) Color(0xFF86EFAC) else MinimalColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Auf Gerät streamen",
+                            color = MinimalColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (connected) Color(0xFF4ADE80) else MinimalColors.TextSecondary)
+                            )
+                            Text(
+                                text = statusText,
+                                color = if (connected) Color(0xFF86EFAC) else MinimalColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = if (connected) "Verbunden · $clientLabel" else "Im WLAN bereit",
-                        color = if (connected) Color(0xFF86EFAC) else MinimalColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onStop) {
-                    Text("Beenden", color = MinimalColors.ProgressRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Ausblenden",
-                        tint = MinimalColors.TextSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x1AE53935))
+                            .border(0.75.dp, Color(0x4DE53935), RoundedCornerShape(8.dp))
+                            .clickable(onClick = onStop)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Beenden",
+                            color = MinimalColors.ProgressRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Ausblenden",
+                            tint = MinimalColors.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
@@ -2396,7 +2462,7 @@ private fun CastOverlay(
                             color = MinimalColors.TextPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
+                            maxLines = if (isLandscape) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -2417,7 +2483,7 @@ private fun CastOverlay(
                                 .clickable { onCopyUrl(castUrl) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = castUrl,
@@ -2500,6 +2566,8 @@ private fun CastOverlay(
                                             color = if (cmd == "toggle") MinimalColors.PillActiveFg else MinimalColors.TextPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }
