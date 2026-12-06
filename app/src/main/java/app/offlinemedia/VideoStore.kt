@@ -89,8 +89,6 @@ object VideoStore {
     val SKIP_OPTIONS = listOf(5, 10, 15, 30)
     val LOW_VIDEO_HOURS_OPTIONS = listOf(
         0 to "Aus",
-        1 to "1 Std.",
-        2 to "2 Std.",
         5 to "5 Std.",
         10 to "10 Std.",
         15 to "15 Std.",
@@ -166,9 +164,9 @@ object VideoStore {
         prefs(context).edit().putBoolean(KEY_SEEN_QUICK_GUIDE, true).apply()
     }
 
-    /** 0 = Aus, sonst Stunden-Schwelle für Benachrichtigung bei wenig Videomaterial (Standard: 2). */
+    /** 0 = Aus, sonst Stunden-Schwelle für Benachrichtigung bei wenig Videomaterial (Standard: 5). */
     fun getLowVideoHoursThreshold(context: Context): Int =
-        prefs(context).getInt(KEY_LOW_VIDEO_HOURS, 2).coerceIn(0, 48)
+        prefs(context).getInt(KEY_LOW_VIDEO_HOURS, 5).coerceIn(0, 48)
 
     fun setLowVideoHoursThreshold(context: Context, hours: Int) {
         prefs(context).edit()
