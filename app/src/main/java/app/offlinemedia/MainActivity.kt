@@ -24,6 +24,13 @@ import androidx.activity.compose.setContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +40,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +72,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
@@ -67,7 +85,6 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
@@ -85,8 +102,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -135,6 +151,8 @@ import androidx.media3.session.SessionToken
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.repeatOnLifecycle
+import android.widget.Toast
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -159,6 +177,9 @@ private const val IN_PROGRESS_FILTER_SENTINEL = "__IN_PROGRESS__"
 private const val WATCHED_FILTER_SENTINEL = "__WATCHED__"
 
 private val BgDark = MinimalColors.Bg
+private val SyncOk = Color(0xFF3ECF6E)
+private val SyncWarn = Color(0xFFF0A020)
+
 private val CardDark = MinimalColors.Surface
 private val BarDark = MinimalColors.Bar
 private val AccentPrimary = MinimalColors.PillActiveBg
@@ -253,6 +274,8 @@ private fun OfflineMediaApp(
         }
     }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+    // null = Laptop nicht erreichbar (aus, oder Handy nicht im Tailscale-Netz)
+    var sync by remember { mutableStateOf<SyncInfo?>(null) }
 
     // Background playback state for Mini Now-Playing bar
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
@@ -383,6 +406,20 @@ private fun OfflineMediaApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(lifecycleOwner) {
+        if (BuildConfig.SYNC_URL.isBlank()) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val before = sync
+                sync = withContext(Dispatchers.IO) { fetchSyncInfo() }
+                // Sync gerade fertig geworden → neue Dateien sofort in der Liste zeigen
+                if (before != null && before.needItems > 0 && sync?.needItems == 0) reload()
+                if (sync?.downloading == true && before?.downloading != true) SyncNotifyService.start(context)
+                delay(if (sync?.connected == true && sync!!.needItems > 0) 3000L else 10000L)
+            }
+        }
     }
 
     LaunchedEffect(hasPermission) {
@@ -523,6 +560,7 @@ private fun OfflineMediaApp(
             }
         },
         topBar = {
+          Column {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = BgDark,
@@ -535,19 +573,38 @@ private fun OfflineMediaApp(
                             MainTab.AUDIO -> "Podcasts & Hörspiele suchen…"
                             MainTab.BOOKS -> "Titel oder Autor suchen…"
                         }
-                        OutlinedTextField(
+                        val focus = remember { FocusRequester() }
+                        LaunchedEffect(Unit) { focus.requestFocus() }
+                        BasicTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text(hint, color = TextSecondary, fontSize = 14.sp) },
                             singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = TextPrimary,
-                                unfocusedBorderColor = MinimalColors.Hairline,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary,
-                                cursorColor = TextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp),
+                            cursorBrush = SolidColor(TextPrimary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier.fillMaxWidth().height(40.dp).focusRequester(focus),
+                            decorationBox = { inner ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .background(MinimalColors.SurfaceElevated, RoundedCornerShape(20.dp))
+                                        .padding(horizontal = 12.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.weight(1f)) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(hint, color = TextSecondary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        inner()
+                                    }
+                                }
+                            }
                         )
                     } else {
                         Text(
@@ -574,7 +631,9 @@ private fun OfflineMediaApp(
                             tint = TextPrimary
                         )
                     }
-                    if (activeTab == MainTab.BOOKS) {
+                    if (searchOpen) {
+                        // Suchfeld bekommt die Breite, Ordnen-Buttons kommen beim Schließen zurück
+                    } else if (activeTab == MainTab.BOOKS) {
                         val tilesActive = bookTileView && selectedBookGenre == null
                         IconButton(onClick = {
                             if (tilesActive) {
@@ -622,12 +681,27 @@ private fun OfflineMediaApp(
                             )
                         }
                     }
-                    IconButton(onClick = { reload() }) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Aktualisieren",
-                            tint = TextPrimary
-                        )
+                    if (BuildConfig.SYNC_URL.isNotBlank()) {
+                        val s = sync
+                        IconButton(onClick = {
+                            Toast.makeText(context, s.describe(), Toast.LENGTH_LONG).show()
+                        }) {
+                            Icon(
+                                imageVector = when {
+                                    s == null -> Icons.Default.CloudOff
+                                    !s.connected -> Icons.Default.SyncProblem
+                                    s.needItems > 0 -> Icons.Default.CloudSync
+                                    else -> Icons.Default.CloudDone
+                                },
+                                contentDescription = "Sync-Status",
+                                tint = when {
+                                    s == null -> MinimalColors.TextMuted
+                                    !s.connected -> SyncWarn
+                                    s.needItems > 0 -> TextPrimary
+                                    else -> SyncOk
+                                }
+                            )
+                        }
                     }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(
@@ -638,6 +712,28 @@ private fun OfflineMediaApp(
                     }
                 }
             )
+            sync?.takeIf { it.downloading }?.let {
+                LinearProgressIndicator(
+                    progress = { (it.completion / 100f).toFloat() },
+                    color = SyncOk,
+                    trackColor = MinimalColors.Hairline,
+                    drawStopIndicator = {},
+                    gapSize = 0.dp,
+                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                )
+                // Aktuelles Video: kleiner Balken darunter, damit man Bewegung sieht
+                it.files.firstOrNull()?.let { f ->
+                    LinearProgressIndicator(
+                        progress = { f.frac.toFloat() },
+                        color = MinimalColors.TextSecondary,
+                        trackColor = Color.Transparent,
+                        drawStopIndicator = {},
+                        gapSize = 0.dp,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp).height(2.dp)
+                    )
+                }
+            }
+          }
         }
     ) { padding ->
         if (!hasPermission) {
@@ -741,14 +837,21 @@ private fun OfflineMediaApp(
             runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.8"
         }
 
+        // Das Dialog-Fenster sitzt unter der Statusleiste, ist aber so hoch wie der Bildschirm und
+        // sieht keine Insets → Höhe selbst begrenzen, sonst rutscht „Fertig“ unter die Navigationsleiste.
+        val density = LocalDensity.current
+        val bars = WindowInsets.systemBars.asPaddingValues()
+        val maxDialogHeight = with(density) { LocalView.current.rootView.height.toDp() } -
+            (bars.calculateTopPadding() + bars.calculateBottomPadding()) * 2 - 16.dp
         Dialog(
             onDismissRequest = { showSettings = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Column(
                 modifier = Modifier
+                    .heightIn(max = maxDialogHeight)
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 24.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
                     .widthIn(max = 440.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(MinimalColors.SurfaceElevated)
@@ -823,12 +926,9 @@ private fun OfflineMediaApp(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        SegmentRow {
                             VideoStore.DELETE_DELAY_OPTIONS.forEach { (hours, label) ->
-                                CategoryChip(
+                                Segment(
                                     label = label,
                                     selected = deleteDelayHours == hours,
                                     onClick = {
@@ -854,9 +954,9 @@ private fun OfflineMediaApp(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SegmentRow {
                             listOf(90 to "90%", 95 to "95%", 100 to "Ende").forEach { (pct, label) ->
-                                CategoryChip(
+                                Segment(
                                     label = label,
                                     selected = watchedPercent == pct,
                                     onClick = {
@@ -876,9 +976,9 @@ private fun OfflineMediaApp(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SegmentRow {
                             VideoStore.SKIP_OPTIONS.forEach { sec ->
-                                CategoryChip(
+                                Segment(
                                     label = "${sec}s",
                                     selected = skipBackSeconds == sec,
                                     onClick = {
@@ -897,9 +997,9 @@ private fun OfflineMediaApp(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SegmentRow {
                             VideoStore.SKIP_OPTIONS.forEach { sec ->
-                                CategoryChip(
+                                Segment(
                                     label = "${sec}s",
                                     selected = skipForwardSeconds == sec,
                                     onClick = {
@@ -920,12 +1020,9 @@ private fun OfflineMediaApp(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        SegmentRow {
                             VideoStore.LOW_VIDEO_HOURS_OPTIONS.forEach { (hours, label) ->
-                                CategoryChip(
+                                Segment(
                                     label = label,
                                     selected = lowVideoHours == hours,
                                     onClick = {
@@ -2606,6 +2703,40 @@ private fun CategoryCubeCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+// Einstellungen: eine Zeile, gleich breite Felder, ausgewähltes hell hinterlegt
+@Composable
+private fun SegmentRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MinimalColors.Surface)
+            .padding(3.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun RowScope.Segment(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MinimalColors.PillActiveBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp)
+    ) {
+        Text(
+            label,
+            color = if (selected) MinimalColors.PillActiveFg else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
     }
 }
 

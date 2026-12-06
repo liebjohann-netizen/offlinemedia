@@ -94,6 +94,8 @@ Voraussetzungen: **JDK 17** und **Android SDK** (API 36).
 git clone https://github.com/liebjohann-netizen/offlinemedia.git
 cd offlinemedia
 echo "sdk.dir=$HOME/android-sdk" > local.properties
+# Optional für das Live-Sync-Symbol (zusammen mit medien-server/scripts/umwandlung-live.py):
+# echo "sync.url=https://<dein-server>.ts.net:8086/sync" >> local.properties
 ./gradlew assembleDebug
 ```
 

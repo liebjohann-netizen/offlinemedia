@@ -1,8 +1,16 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val syncUrl = (localProps.getProperty("sync.url") ?: "").replace("\"", "\\\"")
 
 android {
     namespace = "app.offlinemedia"
@@ -14,6 +22,7 @@ android {
         targetSdk = 35
         versionCode = 9
         versionName = "1.8"
+        buildConfigField("String", "SYNC_URL", "\"$syncUrl\"")
     }
 
     buildTypes {
@@ -33,6 +42,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
