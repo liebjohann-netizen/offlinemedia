@@ -208,6 +208,8 @@ class PlayerActivity : ComponentActivity() {
     private var castClientLabel by mutableStateOf("")
     private var castRemotePaused by mutableStateOf(false)
     private var castLastSavedPosMs = -1L
+    private var castLastReportSeq = -1
+    private var castLastTickWallMs = 0L
     private var castSeekIgnoreUntilMs = 0L
     private var castPauseIgnoreUntilMs = 0L
     private var awaitingCastRating by mutableStateOf(false)
@@ -389,7 +391,8 @@ class PlayerActivity : ComponentActivity() {
                 onTogglePlayPause = {
                     if (castActive && LocalCastServer.isRunning()) {
                         castRemotePaused = !castRemotePaused
-                        castPauseIgnoreUntilMs = System.currentTimeMillis() + 900L
+                        castLastTickWallMs = System.currentTimeMillis()
+                        castPauseIgnoreUntilMs = System.currentTimeMillis() + 2_000L
                         LocalCastServer.sendRemoteCommand("toggle")
                     } else {
                         val mc = controller ?: return@PlayerScreen
@@ -407,7 +410,8 @@ class PlayerActivity : ComponentActivity() {
                     val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
                     if (castActive && LocalCastServer.isRunning()) {
                         positionMs = clamped
-                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 1_500L
+                        castLastTickWallMs = System.currentTimeMillis()
+                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_200L
                         LocalCastServer.sendRemoteCommand(
                             "seek:" + String.format(java.util.Locale.US, "%.1f", clamped / 1000.0)
                         )
@@ -424,7 +428,8 @@ class PlayerActivity : ComponentActivity() {
                             if (durationMs > 0L) durationMs else Long.MAX_VALUE,
                         )
                         positionMs = target
-                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 1_200L
+                        castLastTickWallMs = System.currentTimeMillis()
+                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_200L
                         LocalCastServer.sendRemoteCommand("skip:${deltaMs / 1000L}")
                     } else {
                         val mc = controller ?: return@PlayerScreen
@@ -872,19 +877,37 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         val now = System.currentTimeMillis()
-        if (now >= castPauseIgnoreUntilMs) {
-            castRemotePaused = LocalCastServer.remotePaused
-        }
+        val reportSeq = LocalCastServer.getRemoteReportSeq()
         val pos = LocalCastServer.remotePosMs
-        if (pos < 0L) return
         val dur = LocalCastServer.remoteDurMs
         if (dur > 0L) durationMs = dur
-        if (now >= castSeekIgnoreUntilMs) {
-            positionMs = pos
-        }
-        if (kotlin.math.abs(castLastSavedPosMs - pos) >= 2_000L) {
-            castLastSavedPosMs = pos
-            VideoStore.saveProgress(this, meta.relativePath, pos, dur.takeIf { it > 0L } ?: durationMs)
+
+        if (reportSeq != castLastReportSeq && pos >= 0L) {
+            castLastReportSeq = reportSeq
+            castLastTickWallMs = now
+            if (now >= castPauseIgnoreUntilMs) {
+                castRemotePaused = LocalCastServer.remotePaused
+            }
+            if (now >= castSeekIgnoreUntilMs) {
+                // Only adjust position on first sync, when paused, or when drift exceeds 2.5s
+                if (castLastSavedPosMs < 0L || castRemotePaused || kotlin.math.abs(positionMs - pos) > 2_500L) {
+                    positionMs = pos
+                }
+            }
+            if (castLastSavedPosMs < 0L || kotlin.math.abs(castLastSavedPosMs - pos) >= 5_000L) {
+                castLastSavedPosMs = pos
+                VideoStore.saveProgress(this, meta.relativePath, pos, dur.takeIf { it > 0L } ?: durationMs)
+            }
+        } else if (!castRemotePaused && castClientLabel.isNotBlank() && pos >= 0L && now >= castSeekIgnoreUntilMs) {
+            // Smooth local interpolation between the lightweight 1.5s browser polls
+            if (castLastTickWallMs > 0L) {
+                val delta = ((now - castLastTickWallMs).coerceIn(0L, 1_500L) * currentSpeed).toLong()
+                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                positionMs = (positionMs + delta).coerceAtMost(maxDur)
+            }
+            castLastTickWallMs = now
+        } else {
+            castLastTickWallMs = now
         }
     }
 
@@ -897,6 +920,8 @@ class PlayerActivity : ComponentActivity() {
         castRemotePaused = false
         awaitingCastRating = false
         castLastSavedPosMs = -1L
+        castLastReportSeq = -1
+        castLastTickWallMs = 0L
         showCastOverlay = false
         // Hand playback state back to local ExoPlayer (paused at current spot) so phone is ready if needed
         val meta = activeMeta
@@ -1010,7 +1035,9 @@ class PlayerActivity : ComponentActivity() {
             durationMs = nextItem.durationMs
             castRemotePaused = false
             castLastSavedPosMs = -1L
-            castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_000L
+            castLastReportSeq = -1
+            castLastTickWallMs = 0L
+            castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_200L
             PlaybackService.currentMeta = nextMeta
             LocalCastServer.updateMedia(
                 File(nextMeta.filePath),

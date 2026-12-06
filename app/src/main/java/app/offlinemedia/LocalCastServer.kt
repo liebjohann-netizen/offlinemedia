@@ -50,7 +50,8 @@ object LocalCastServer {
         private set
     @Volatile var targetSpeed: Float = 1.0f
         private set
-    private val mediaVersion = AtomicInteger(0)
+    // Seed with timestamp-derived value so stale browser tabs from earlier app runs never match v
+    private val mediaVersion = AtomicInteger(((System.currentTimeMillis() / 1000L) % 90_000L).toInt() * 10 + 1)
 
     private val cmdSeq = AtomicInteger(0)
     @Volatile private var lastCmd: String = ""
@@ -66,6 +67,9 @@ object LocalCastServer {
         private set
     @Volatile var remoteSpeed: Float = 1.0f
         private set
+    private val remoteReportSeq = AtomicInteger(0)
+
+    fun getRemoteReportSeq(): Int = remoteReportSeq.get()
 
     // Active tab tracking so stale/background tabs cannot ping-pong remotePosMs
     private val stateLock = Any()
@@ -300,32 +304,30 @@ object LocalCastServer {
     private fun readRemoteState(query: String) {
         val q = parseQuery(query)
         val curVer = mediaVersion.get()
-        // Ignore reports for a previous media item (browser not yet switched).
+        // Ignore reports for a previous media item or legacy tabs without a client ID.
         if (q["v"]?.toIntOrNull() != curVer) return
+        val cid = q["cid"]?.trim().orEmpty()
+        if (cid.isEmpty()) return
         val pos = q["pos"]?.toDoubleOrNull() ?: return
         val paused = q["paused"] == "1"
         val ended = q["ended"] == "1"
-        val cid = q["cid"] ?: ""
         val now = System.currentTimeMillis()
 
         synchronized(stateLock) {
-            val activeFresh = activeClientId.isNotEmpty() && (now - activeClientSeenMs) < 4_000L
-            val isSameClient = cid.isEmpty() || cid == activeClientId
+            val activeFresh = activeClientId.isNotEmpty() && (now - activeClientSeenMs) < 6_000L
+            val isSameClient = cid == activeClientId
             val shouldAccept = when {
                 !activeFresh -> true
                 isSameClient -> true
-                ended -> true
-                !paused && activeClientPlaying -> true
-                !paused && !activeClientPlaying -> true
-                else -> false // Another paused background tab: ignore so timer never jumps back
+                ended && !activeClientPlaying -> true
+                !paused && !activeClientPlaying -> true // A playing tab may take over from a paused tab
+                else -> false // Never let a second tab overwrite an actively playing tab
             }
             if (!shouldAccept) return
 
-            if (cid.isNotEmpty()) {
-                activeClientId = cid
-                activeClientSeenMs = now
-                activeClientPlaying = !paused && !ended
-            }
+            activeClientId = cid
+            activeClientSeenMs = now
+            activeClientPlaying = !paused && !ended
             remotePosMs = (pos * 1000).toLong().coerceAtLeast(0L)
             q["dur"]?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }?.let {
                 remoteDurMs = (it * 1000).toLong()
@@ -333,6 +335,7 @@ object LocalCastServer {
             if (ended) remoteEnded = true
             q["paused"]?.let { remotePaused = paused }
             q["rate"]?.toFloatOrNull()?.takeIf { it in 0.25f..3.0f }?.let { remoteSpeed = it }
+            remoteReportSeq.incrementAndGet()
         }
     }
 
@@ -710,7 +713,7 @@ object LocalCastServer {
                     polling = false;
                   }
                 }
-                setInterval(poll, 500);
+                setInterval(poll, 1500);
                 ['play', 'pause', 'seeked', 'ratechange'].forEach(ev => p.addEventListener(ev, poll));
               </script>
             </body>
