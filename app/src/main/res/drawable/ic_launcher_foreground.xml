@@ -4,16 +4,19 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Rounded YouTube-style coral-red badge -->
+    <!-- Monochrome play triangle with rounded corners -->
     <path
-        android:fillColor="#FF3B3B"
-        android:pathData="M28,36 C28,31.58 31.58,28 36,28 L72,28 C76.42,28 80,31.58 80,36 L80,68 C80,72.42 76.42,76 72,76 L36,76 C31.58,76 28,72.42 28,68 Z" />
-    <!-- Play triangle -->
+        android:fillColor="#F2F2F4"
+        android:strokeColor="#F2F2F4"
+        android:strokeWidth="6"
+        android:strokeLineJoin="round"
+        android:pathData="M45,36 L45,60 L65,48 Z" />
+    <!-- "Saved offline" tray underneath -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M46,41 L46,63 L66,52 Z" />
-    <!-- Subtle offline check bar underneath -->
-    <path
-        android:fillColor="#34D399"
-        android:pathData="M40,81 L68,81 C69.1,81 70,81.9 70,83 C70,84.1 69.1,85 68,85 L40,85 C38.9,85 38,84.1 38,83 C38,81.9 38.9,81 40,81 Z" />
+        android:fillColor="#00000000"
+        android:strokeColor="#8A8A93"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M36,68 L36,74 L72,74 L72,68" />
 </vector>
