@@ -98,6 +98,7 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
@@ -205,6 +206,9 @@ class PlayerActivity : ComponentActivity() {
     private var castActive by mutableStateOf(LocalCastServer.isRunning())
     private var castUrl by mutableStateOf<String?>(LocalCastServer.getUrl())
     private var castClientLabel by mutableStateOf("")
+    private var castRemotePaused by mutableStateOf(false)
+    private var castLastSavedPosMs = -1L
+    private var castSeekIgnoreUntilMs = 0L
     private var showMarkWatchedConfirm by mutableStateOf(false)
     private var sleepLabel by mutableStateOf<String?>(PlaybackService.getSleepTimerLabel())
     private var sleepSelectedMinutes by mutableIntStateOf(PlaybackService.getSleepTimerSelectedMinutes())
@@ -278,11 +282,11 @@ class PlayerActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
 
             // Poll playback position & sleep timer smoothly
-            LaunchedEffect(controller, activeMeta, showEndscreen) {
+            LaunchedEffect(controller, activeMeta, showEndscreen, castActive) {
                 var sleepTick = 0
                 while (true) {
                     val mc = controller
-                    if (mc != null && !showEndscreen) {
+                    if (mc != null && !showEndscreen && !castActive) {
                         val pos = mc.currentPosition.coerceAtLeast(0L)
                         val dur = mc.duration.coerceAtLeast(0L)
                         positionMs = pos
@@ -293,10 +297,16 @@ class PlayerActivity : ComponentActivity() {
                         sleepLabel = PlaybackService.getSleepTimerLabel()
                         sleepSelectedMinutes = PlaybackService.getSleepTimerSelectedMinutes()
                     }
-                    if (sleepTick % 3 == 0 && LocalCastServer.isRunning()) {
+                    if (LocalCastServer.isRunning()) {
+                        val wasConnected = castClientLabel.isNotBlank()
+                        val newLabel = LocalCastServer.getClientLabel()
                         castActive = true
                         castUrl = LocalCastServer.getUrl()
-                        castClientLabel = LocalCastServer.getClientLabel()
+                        castClientLabel = newLabel
+                        // Auto-switch from QR setup to Remote Control Panel once a device connects
+                        if (!wasConnected && newLabel.isNotBlank() && showCastOverlay) {
+                            showCastOverlay = false
+                        }
                         syncRemoteProgress()
                     }
                     sleepTick++
@@ -336,6 +346,7 @@ class PlayerActivity : ComponentActivity() {
                 castActive = castActive,
                 castUrl = castUrl,
                 castClientLabel = castClientLabel,
+                castRemotePaused = castRemotePaused,
                 showMarkWatchedConfirm = showMarkWatchedConfirm,
                 controlsVisible = controlsVisible && !isInPip && !showEndscreen,
                 isInPip = isInPip,
@@ -352,28 +363,52 @@ class PlayerActivity : ComponentActivity() {
                 onToggleControls = { controlsVisible = !controlsVisible },
                 onSetControlsVisible = { controlsVisible = it },
                 onTogglePlayPause = {
-                    val mc = controller ?: return@PlayerScreen
-                    if (mc.isPlaying) {
-                        mc.pause()
+                    if (castActive && LocalCastServer.isRunning()) {
+                        castRemotePaused = !castRemotePaused
+                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 900L
+                        LocalCastServer.sendRemoteCommand("toggle")
                     } else {
-                        if (mc.playbackState == Player.STATE_ENDED) {
-                            mc.seekTo(0L)
+                        val mc = controller ?: return@PlayerScreen
+                        if (mc.isPlaying) {
+                            mc.pause()
+                        } else {
+                            if (mc.playbackState == Player.STATE_ENDED) {
+                                mc.seekTo(0L)
+                            }
+                            mc.play()
                         }
-                        mc.play()
                     }
                 },
                 onSeekTo = { targetMs ->
-                    val mc = controller ?: return@PlayerScreen
                     val clamped = targetMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
-                    mc.seekTo(clamped)
-                    positionMs = clamped
+                    if (castActive && LocalCastServer.isRunning()) {
+                        positionMs = clamped
+                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 1_500L
+                        LocalCastServer.sendRemoteCommand(
+                            "seek:" + String.format(java.util.Locale.US, "%.1f", clamped / 1000.0)
+                        )
+                    } else {
+                        val mc = controller ?: return@PlayerScreen
+                        mc.seekTo(clamped)
+                        positionMs = clamped
+                    }
                 },
                 onSeekRelative = { deltaMs ->
-                    val mc = controller ?: return@PlayerScreen
-                    val dur = mc.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
-                    val target = (mc.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
-                    mc.seekTo(target)
-                    positionMs = target
+                    if (castActive && LocalCastServer.isRunning()) {
+                        val target = (positionMs + deltaMs).coerceIn(
+                            0L,
+                            if (durationMs > 0L) durationMs else Long.MAX_VALUE,
+                        )
+                        positionMs = target
+                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 1_200L
+                        LocalCastServer.sendRemoteCommand("skip:${deltaMs / 1000L}")
+                    } else {
+                        val mc = controller ?: return@PlayerScreen
+                        val dur = mc.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
+                        val target = (mc.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+                        mc.seekTo(target)
+                        positionMs = target
+                    }
                 },
                 onSetBrightness = { frac ->
                     val clamped = frac.coerceIn(0.02f, 1.0f)
@@ -471,11 +506,19 @@ class PlayerActivity : ComponentActivity() {
                     endPromptDismissed = false
                     controlsVisible = true
                     PlaybackService.currentMeta = meta
-                    controller?.let { mc ->
-                        mc.setMediaItem(buildMediaItem(meta), 0L)
-                        mc.playbackParameters = PlaybackParameters(currentSpeed)
-                        mc.prepare()
-                        mc.play()
+                    if (LocalCastServer.isRunning()) {
+                        positionMs = 0L
+                        castRemotePaused = false
+                        castLastSavedPosMs = -1L
+                        castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_000L
+                        LocalCastServer.updateMedia(file, meta.title, meta.isAudio, 0L, speed = currentSpeed, forceReload = true)
+                    } else {
+                        controller?.let { mc ->
+                            mc.setMediaItem(buildMediaItem(meta), 0L)
+                            mc.playbackParameters = PlaybackParameters(currentSpeed)
+                            mc.prepare()
+                            mc.play()
+                        }
                     }
                 },
                 onPlaySuggestion = { nextItem ->
@@ -514,9 +557,15 @@ class PlayerActivity : ComponentActivity() {
             endPromptDismissed = false
             currentRating = VideoStore.getRating(this, newMeta.relativePath)
             if (LocalCastServer.isRunning()) {
-                LocalCastServer.updateMedia(File(newMeta.filePath), newMeta.title, newMeta.isAudio, 0L)
+                positionMs = 0L
+                castRemotePaused = false
+                castLastSavedPosMs = -1L
+                castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_000L
+                PlaybackService.currentMeta = newMeta
+                LocalCastServer.updateMedia(File(newMeta.filePath), newMeta.title, newMeta.isAudio, 0L, speed = currentSpeed, forceReload = true)
+            } else {
+                controller?.let { startOrResumePlayback(it, newMeta) }
             }
-            controller?.let { startOrResumePlayback(it, newMeta) }
         }
     }
 
@@ -539,7 +588,9 @@ class PlayerActivity : ComponentActivity() {
             val meta = activeMeta ?: PlaybackService.currentMeta
             if (meta != null && !showEndscreen) {
                 activeMeta = meta
-                startOrResumePlayback(mc, meta)
+                if (!LocalCastServer.isRunning()) {
+                    startOrResumePlayback(mc, meta)
+                }
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -647,6 +698,9 @@ class PlayerActivity : ComponentActivity() {
         currentSpeed = value
         VideoStore.setPlaybackSpeed(this, value)
         if (tempHoldSpeed == null) controller?.playbackParameters = PlaybackParameters(value)
+        if (LocalCastServer.isRunning()) {
+            LocalCastServer.sendRemoteCommand("speed:" + String.format(java.util.Locale.US, "%.2f", value))
+        }
     }
 
     private fun cycleSpeed() {
@@ -696,15 +750,16 @@ class PlayerActivity : ComponentActivity() {
         }
         stopTempSpeed()
         controller?.let { mc -> if (mc.isPlaying) mc.pause() }
-        val posSec = (controller?.currentPosition ?: positionMs).coerceAtLeast(0L) / 1000L
-        val url = LocalCastServer.start(file, meta.title, meta.isAudio, posSec)
+        val posSec = (if (castActive) positionMs else (controller?.currentPosition ?: positionMs)).coerceAtLeast(0L) / 1000L
+        val url = LocalCastServer.start(file, meta.title, meta.isAudio, posSec, speed = currentSpeed)
         castActive = LocalCastServer.isRunning()
         castUrl = url
         castClientLabel = LocalCastServer.getClientLabel()
+        castRemotePaused = LocalCastServer.remotePaused
         showCastOverlay = true
     }
 
-    /** Mirror the browser's playback position on the phone; finished remotely → watched + Endscreen. */
+    /** Sync remote browser state into the Cast Remote Panel without seeking/decoding on the phone. */
     private fun syncRemoteProgress() {
         val meta = activeMeta ?: return
         if (showEndscreen) return
@@ -712,23 +767,48 @@ class PlayerActivity : ComponentActivity() {
             markWatchedAndShowEndscreen()
             return
         }
+        if (System.currentTimeMillis() >= castSeekIgnoreUntilMs) {
+            castRemotePaused = LocalCastServer.remotePaused
+        }
         val pos = LocalCastServer.remotePosMs
         if (pos < 0L) return
-        val mc = controller ?: return
-        if (mc.isPlaying) return // phone is playing itself, it wins
-        if (kotlin.math.abs(mc.currentPosition - pos) > 2_000L) {
-            mc.seekTo(pos)
+        val dur = LocalCastServer.remoteDurMs
+        if (dur > 0L) durationMs = dur
+        if (System.currentTimeMillis() >= castSeekIgnoreUntilMs) {
             positionMs = pos
-            VideoStore.saveProgress(this, meta.relativePath, pos, LocalCastServer.remoteDurMs.takeIf { it > 0L } ?: mc.duration)
+        }
+        if (kotlin.math.abs(castLastSavedPosMs - pos) >= 2_000L) {
+            castLastSavedPosMs = pos
+            VideoStore.saveProgress(this, meta.relativePath, pos, dur.takeIf { it > 0L } ?: durationMs)
         }
     }
 
     private fun stopCasting() {
+        val resumePos = LocalCastServer.remotePosMs.takeIf { it >= 0L } ?: positionMs
         LocalCastServer.stop()
         castActive = false
         castUrl = null
         castClientLabel = ""
+        castRemotePaused = false
+        castLastSavedPosMs = -1L
         showCastOverlay = false
+        // Hand playback state back to local ExoPlayer (paused at current spot) so phone is ready if needed
+        val meta = activeMeta
+        val mc = controller
+        if (!showEndscreen && meta != null && mc != null && File(meta.filePath).exists()) {
+            PlaybackService.currentMeta = meta
+            val alreadyLoaded = mc.mediaItemCount > 0 && mc.playbackState != Player.STATE_IDLE &&
+                mc.currentMediaItem?.mediaMetadata?.title?.toString() == meta.title
+            if (alreadyLoaded) {
+                mc.seekTo(resumePos.coerceAtLeast(0L))
+            } else {
+                mc.setMediaItem(buildMediaItem(meta), resumePos.coerceAtLeast(0L))
+                mc.playbackParameters = PlaybackParameters(currentSpeed)
+                mc.prepare()
+            }
+            mc.pause()
+            positionMs = resumePos.coerceAtLeast(0L)
+        }
         hideSystemBars()
     }
 
@@ -770,8 +850,13 @@ class PlayerActivity : ComponentActivity() {
     private fun markWatchedAndShowEndscreen() {
         val meta = activeMeta ?: return
         showSleepDialog = false
+        showCastOverlay = false
         pausedForSettings = false
         stopTempSpeed()
+        if (LocalCastServer.isRunning() && !LocalCastServer.remoteEnded) {
+            LocalCastServer.sendRemoteCommand("pause")
+            castRemotePaused = true
+        }
         controller?.pause()
         controller?.stop()
         controller?.clearMediaItems()
@@ -818,13 +903,28 @@ class PlayerActivity : ComponentActivity() {
         )
         activeMeta = nextMeta
         showEndscreen = false
+        showCastOverlay = false
         endPromptDismissed = false
         controlsVisible = true
         currentRating = VideoStore.getRating(this, nextMeta.relativePath)
         if (LocalCastServer.isRunning()) {
-            LocalCastServer.updateMedia(File(nextMeta.filePath), nextMeta.title, nextMeta.isAudio, 0L)
+            positionMs = 0L
+            durationMs = nextItem.durationMs
+            castRemotePaused = false
+            castLastSavedPosMs = -1L
+            castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_000L
+            PlaybackService.currentMeta = nextMeta
+            LocalCastServer.updateMedia(
+                File(nextMeta.filePath),
+                nextMeta.title,
+                nextMeta.isAudio,
+                0L,
+                speed = currentSpeed,
+                forceReload = true,
+            )
+        } else {
+            controller?.let { startOrResumePlayback(it, nextMeta) }
         }
-        controller?.let { startOrResumePlayback(it, nextMeta) }
     }
 
     private fun enterPipIfSupported() {
@@ -895,6 +995,7 @@ private fun PlayerScreen(
     castActive: Boolean,
     castUrl: String?,
     castClientLabel: String,
+    castRemotePaused: Boolean,
     showMarkWatchedConfirm: Boolean,
     controlsVisible: Boolean,
     isInPip: Boolean,
@@ -1030,6 +1131,7 @@ private fun PlayerScreen(
     val progressPct = if (durationMs > 0L) (positionMs.toDouble() / durationMs.toDouble()) * 100.0 else 0.0
     val showNetflixEndButton = !isInPip &&
         !showEndscreen &&
+        !castActive &&
         !endPromptDismissed &&
         durationMs > 10_000L &&
         watchedThresholdPercent < 100 &&
@@ -1042,7 +1144,8 @@ private fun PlayerScreen(
             .onSizeChanged { viewportSize = it }
     ) {
         // 1. Video surface (TextureView so pinch-to-zoom & pan work smoothly everywhere)
-        if (player != null) {
+        // Detached while Wi-Fi casting so the phone acts as a pure remote control without decoding frames.
+        if (player != null && !castActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1071,7 +1174,7 @@ private fun PlayerScreen(
         }
 
         // 2. Audio cover art display
-        if (meta?.isAudio == true && !isInPip && !showEndscreen) {
+        if (meta?.isAudio == true && !isInPip && !showEndscreen && !castActive) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1866,6 +1969,29 @@ private fun PlayerScreen(
             }
         }
 
+        // 12b. Cast Remote Control Panel (phone acts as remote controller while streaming)
+        if (castActive && !isInPip && !showEndscreen && meta != null) {
+            CastRemotePanel(
+                meta = meta,
+                clientLabel = castClientLabel,
+                remotePaused = castRemotePaused,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                speed = speed,
+                skipBackSeconds = skipBackSeconds,
+                skipForwardSeconds = skipForwardSeconds,
+                onBack = onBack,
+                onOpenQr = onOpenCast,
+                onOpenSettings = onOpenSleepTimer,
+                onStopCast = onStopCast,
+                onTogglePlayPause = onTogglePlayPause,
+                onSeekTo = onSeekTo,
+                onSeekRelative = onSeekRelative,
+                onSelectSpeed = onSelectSpeed,
+                onRequestMarkWatched = onRequestMarkWatched,
+            )
+        }
+
         // 13. YouTube-Style Endscreen with 3-Level Rating & 3-4 Suggestions
         AnimatedVisibility(
             visible = showEndscreen && meta != null,
@@ -2268,6 +2394,457 @@ private fun SettingsOptionGrid(
                 }
                 repeat(columns - rowItems.size) {
                     Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CastRemotePanel(
+    meta: ActiveMediaMeta,
+    clientLabel: String,
+    remotePaused: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    speed: Float,
+    skipBackSeconds: Int,
+    skipForwardSeconds: Int,
+    onBack: () -> Unit,
+    onOpenQr: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onStopCast: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSeekRelative: (Long) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onRequestMarkWatched: () -> Unit,
+) {
+    val context = LocalContext.current
+    val connected = clientLabel.isNotBlank()
+    val thumbFile = remember(meta.thumbnailPath) {
+        meta.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
+    }
+    var isScrubbing by remember(meta.relativePath) { mutableStateOf(false) }
+    var scrubPosMs by remember(meta.relativePath) { mutableLongStateOf(0L) }
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val shownPosMs = if (isScrubbing) scrubPosMs else positionMs.coerceIn(0L, safeDuration)
+    val sliderFraction = (shownPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val speedChoices = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MinimalColors.Bg)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .displayCutoutPadding(),
+    ) {
+        val isLandscape = maxWidth > maxHeight
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top bar: Back · Cast status · QR · Settings · Stop
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Zurück",
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (connected) Color(0x204ADE80) else MinimalColors.Surface)
+                        .border(
+                            0.75.dp,
+                            if (connected) Color(0x554ADE80) else MinimalColors.Hairline,
+                            RoundedCornerShape(99.dp),
+                        )
+                        .clickable(onClick = onOpenQr)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (connected) Icons.Default.CastConnected else Icons.Default.Cast,
+                        contentDescription = null,
+                        tint = if (connected) Color(0xFF4ADE80) else MinimalColors.TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (connected) "Streamt auf $clientLabel" else "Warte auf Gerät …",
+                        color = if (connected) Color(0xFF86EFAC) else MinimalColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                IconButton(onClick = onOpenQr, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.QrCode2,
+                        contentDescription = "QR-Code & Link",
+                        tint = MinimalColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Einstellungen",
+                        tint = MinimalColors.TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x1AE53935))
+                        .border(0.75.dp, Color(0x4DE53935), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onStopCast)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Beenden",
+                        color = MinimalColors.ProgressRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(MinimalColors.Hairline),
+            )
+
+            @Composable
+            fun MediaInfoBlock(modifier: Modifier = Modifier) {
+                Column(
+                    modifier = modifier,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = if (meta.isAudio) 190.dp else 320.dp)
+                            .aspectRatio(if (meta.isAudio) 1f else 16f / 9f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MinimalColors.Surface)
+                            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumbFile != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(thumbFile)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = meta.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (meta.isAudio) Icons.Default.Headphones else Icons.Default.CastConnected,
+                                contentDescription = null,
+                                tint = MinimalColors.TextSecondary,
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = meta.title,
+                            color = MinimalColors.TextPrimary,
+                            fontSize = if (isLandscape) 15.sp else 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (meta.folder.isNotBlank()) {
+                            Text(
+                                text = meta.folder,
+                                color = MinimalColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            @Composable
+            fun RemoteControlsBlock(modifier: Modifier = Modifier) {
+                Column(
+                    modifier = modifier,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 14.dp else 18.dp),
+                ) {
+                    // Timeline
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ThinSeekBar(
+                            fraction = sliderFraction,
+                            scrubbing = isScrubbing,
+                            onScrub = { frac ->
+                                isScrubbing = true
+                                scrubPosMs = (frac * safeDuration).toLong()
+                            },
+                            onScrubEnd = {
+                                isScrubbing = false
+                                onSeekTo(scrubPosMs)
+                            },
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = VideoStore.formatDuration(shownPosMs).ifEmpty { "0:00" },
+                                color = MinimalColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            Text(
+                                text = VideoStore.formatDuration(durationMs).ifEmpty { "–:––" },
+                                color = MinimalColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+
+                    // Transport buttons: Skip Back · Play/Pause · Skip Forward
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(MinimalColors.Surface)
+                                .border(0.75.dp, MinimalColors.Hairline, CircleShape)
+                                .clickable { onSeekRelative(-skipBackSeconds * 1000L) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay,
+                                    contentDescription = "$skipBackSeconds Sekunden zurück",
+                                    tint = MinimalColors.TextPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                Text(
+                                    text = "-${skipBackSeconds}s",
+                                    color = MinimalColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(MinimalColors.PillActiveBg)
+                                .clickable(onClick = onTogglePlayPause),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (remotePaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (remotePaused) "Abspielen" else "Pause",
+                                tint = MinimalColors.PillActiveFg,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(MinimalColors.Surface)
+                                .border(0.75.dp, MinimalColors.Hairline, CircleShape)
+                                .clickable { onSeekRelative(skipForwardSeconds * 1000L) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Default.FastForward,
+                                    contentDescription = "$skipForwardSeconds Sekunden vor",
+                                    tint = MinimalColors.TextPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                Text(
+                                    text = "+${skipForwardSeconds}s",
+                                    color = MinimalColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    // Speed selector strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        speedChoices.forEach { spd ->
+                            val selected = kotlin.math.abs(speed - spd) < 0.03f
+                            val label = if (spd % 1f == 0f) "${spd.toInt()}x" else "${spd}x"
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) MinimalColors.PillActiveBg else MinimalColors.Surface)
+                                    .border(
+                                        0.75.dp,
+                                        if (selected) MinimalColors.PillActiveBg else MinimalColors.Hairline,
+                                        RoundedCornerShape(9.dp),
+                                    )
+                                    .clickable { onSelectSpeed(spd) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) MinimalColors.PillActiveFg else MinimalColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom action: Mark Watched (-> Endscreen + Next Videos) & optional QR shortcut
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!connected) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(MinimalColors.PillActiveBg)
+                                    .clickable(onClick = onOpenQr),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.QrCode2,
+                                        contentDescription = null,
+                                        tint = MinimalColors.PillActiveFg,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Text(
+                                        text = "QR-Code & Link",
+                                        color = MinimalColors.PillActiveFg,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(MinimalColors.Surface)
+                                .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(11.dp))
+                                .clickable(onClick = onRequestMarkWatched),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MinimalColors.TextPrimary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = if (meta.isAudio) "Als gehört markieren" else "Als geschaut markieren",
+                                    color = MinimalColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                ) {
+                    MediaInfoBlock(modifier = Modifier.weight(0.95f))
+                    RemoteControlsBlock(modifier = Modifier.weight(1.15f))
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    MediaInfoBlock(modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(16.dp))
+                    RemoteControlsBlock(modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp))
                 }
             }
         }

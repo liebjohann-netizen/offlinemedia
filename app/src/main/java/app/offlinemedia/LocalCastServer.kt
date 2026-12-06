@@ -38,6 +38,8 @@ object LocalCastServer {
         private set
     @Volatile var startPositionSec: Long = 0L
         private set
+    @Volatile var targetSpeed: Float = 1.0f
+        private set
     private val mediaVersion = AtomicInteger(0)
 
     private val cmdSeq = AtomicInteger(0)
@@ -49,6 +51,10 @@ object LocalCastServer {
     @Volatile var remoteDurMs: Long = 0L
         private set
     @Volatile var remoteEnded: Boolean = false
+        private set
+    @Volatile var remotePaused: Boolean = false
+        private set
+    @Volatile var remoteSpeed: Float = 1.0f
         private set
 
     private val lastClientSeenMs = AtomicLong(0L)
@@ -68,8 +74,14 @@ object LocalCastServer {
     }
 
     @Synchronized
-    fun start(file: File, title: String, isAudio: Boolean, positionSec: Long): String? {
-        updateMedia(file, title, isAudio, positionSec)
+    fun start(
+        file: File,
+        title: String,
+        isAudio: Boolean,
+        positionSec: Long,
+        speed: Float = 1.0f,
+    ): String? {
+        updateMedia(file, title, isAudio, positionSec, speed = speed)
         if (running && serverSocket != null && !serverSocket!!.isClosed) {
             return getUrl()
         }
@@ -101,21 +113,37 @@ object LocalCastServer {
         return getUrl()
     }
 
-    fun updateMedia(file: File, title: String, isAudio: Boolean, positionSec: Long) {
+    fun updateMedia(
+        file: File,
+        title: String,
+        isAudio: Boolean,
+        positionSec: Long,
+        speed: Float = targetSpeed,
+        forceReload: Boolean = false,
+    ) {
         val changed = currentFile?.absolutePath != file.absolutePath
         currentFile = file
         currentTitle = title
         currentIsAudio = isAudio
         startPositionSec = positionSec.coerceAtLeast(0L)
-        if (changed) {
+        targetSpeed = speed.coerceIn(0.25f, 3.0f)
+        if (changed || forceReload) {
             mediaVersion.incrementAndGet()
             remotePosMs = -1L
             remoteDurMs = 0L
             remoteEnded = false
+            remotePaused = false
+            remoteSpeed = targetSpeed
         }
     }
 
     fun sendRemoteCommand(cmd: String) {
+        if (cmd.startsWith("speed:")) {
+            cmd.removePrefix("speed:").toFloatOrNull()?.let { r ->
+                targetSpeed = r.coerceIn(0.25f, 3.0f)
+                remoteSpeed = targetSpeed
+            }
+        }
         lastCmd = cmd
         cmdSeq.incrementAndGet()
     }
@@ -188,13 +216,19 @@ object LocalCastServer {
         remotePosMs = (pos * 1000).toLong().coerceAtLeast(0L)
         q["dur"]?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }?.let { remoteDurMs = (it * 1000).toLong() }
         if (q["ended"] == "1") remoteEnded = true
+        q["paused"]?.let { remotePaused = (it == "1") }
+        q["rate"]?.toFloatOrNull()?.takeIf { it in 0.25f..3.0f }?.let { remoteSpeed = it }
     }
 
     private fun serveStatusJson(out: OutputStream) {
         val escapedTitle = currentTitle
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
-        val json = """{"version":${mediaVersion.get()},"title":"$escapedTitle","isAudio":$currentIsAudio,"startSec":$startPositionSec,"cmdSeq":${cmdSeq.get()},"cmd":"$lastCmd"}"""
+        val escapedCmd = lastCmd
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val rateStr = String.format(java.util.Locale.US, "%.2f", targetSpeed)
+        val json = """{"version":${mediaVersion.get()},"title":"$escapedTitle","isAudio":$currentIsAudio,"startSec":$startPositionSec,"rate":$rateStr,"cmdSeq":${cmdSeq.get()},"cmd":"$escapedCmd"}"""
         sendSimple(out, "200 OK", "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
     }
 
@@ -232,37 +266,88 @@ object LocalCastServer {
               <main>$mediaTag</main>
               <script>
                 const p = document.getElementById('player');
-                const startSec = $startPositionSec;
+                let startSec = $startPositionSec;
+                let targetRate = ${String.format(java.util.Locale.US, "%.2f", targetSpeed)};
                 let curVersion = ${mediaVersion.get()};
+                let curIsAudio = $currentIsAudio;
                 let lastCmdSeq = ${cmdSeq.get()};
                 let soughtInitial = false;
-                p.addEventListener('loadedmetadata', () => {
+                let polling = false;
+                function applyInitial() {
+                  if (targetRate > 0) {
+                    try { p.playbackRate = targetRate; } catch (e) {}
+                  }
                   if (!soughtInitial && startSec > 2 && p.duration && startSec < p.duration - 3) {
                     p.currentTime = startSec;
                     soughtInitial = true;
                   }
+                }
+                p.addEventListener('loadedmetadata', applyInitial);
+                p.addEventListener('play', () => {
+                  if (targetRate > 0 && Math.abs((p.playbackRate || 1) - targetRate) > 0.01) {
+                    try { p.playbackRate = targetRate; } catch (e) {}
+                  }
                 });
                 async function poll() {
+                  if (polling) return;
+                  polling = true;
                   try {
-                    const q = 'v=' + curVersion + '&pos=' + (p.currentTime || 0).toFixed(1)
+                    const q = 'v=' + curVersion
+                      + '&pos=' + (p.currentTime || 0).toFixed(1)
                       + '&dur=' + (isFinite(p.duration) ? p.duration.toFixed(1) : 0)
-                      + '&ended=' + (p.ended ? 1 : 0);
+                      + '&ended=' + (p.ended ? 1 : 0)
+                      + '&paused=' + (p.paused ? 1 : 0)
+                      + '&rate=' + (p.playbackRate || 1).toFixed(2);
                     const r = await fetch('/status?' + q, {cache: 'no-store'});
                     const s = await r.json();
                     if (s.version !== curVersion) {
-                      location.reload();
+                      if (Boolean(s.isAudio) !== Boolean(curIsAudio)) {
+                        location.reload();
+                        return;
+                      }
+                      curVersion = s.version;
+                      startSec = s.startSec || 0;
+                      targetRate = s.rate || 1;
+                      soughtInitial = false;
+                      document.getElementById('title').textContent = s.title || '';
+                      document.title = (s.title || 'OfflineMedia') + ' · OfflineMedia Cast';
+                      p.src = '/media?v=' + curVersion;
+                      p.load();
+                      p.play().catch(() => {});
                       return;
                     }
                     if (s.cmdSeq !== lastCmdSeq) {
                       lastCmdSeq = s.cmdSeq;
-                      if (s.cmd === 'toggle') { if (p.paused) p.play().catch(()=>{}); else p.pause(); }
-                      else if (s.cmd === 'back15') { p.currentTime = Math.max(0, p.currentTime - 15); }
-                      else if (s.cmd === 'fwd15') { p.currentTime = Math.min(p.duration || 1e9, p.currentTime + 15); }
+                      const c = s.cmd || '';
+                      if (c === 'toggle') { if (p.paused) p.play().catch(()=>{}); else p.pause(); }
+                      else if (c === 'play') { p.play().catch(()=>{}); }
+                      else if (c === 'pause') { p.pause(); }
+                      else if (c === 'back15') { p.currentTime = Math.max(0, p.currentTime - 15); }
+                      else if (c === 'fwd15') { p.currentTime = Math.min(p.duration || 1e9, p.currentTime + 15); }
+                      else if (c.startsWith('skip:')) {
+                        const d = parseFloat(c.slice(5));
+                        if (!isNaN(d)) p.currentTime = Math.max(0, Math.min(p.duration || 1e9, p.currentTime + d));
+                      } else if (c.startsWith('seek:')) {
+                        const t = parseFloat(c.slice(5));
+                        if (!isNaN(t)) p.currentTime = Math.max(0, Math.min(p.duration || 1e9, t));
+                      } else if (c.startsWith('speed:')) {
+                        const rate = parseFloat(c.slice(6));
+                        if (!isNaN(rate) && rate > 0) {
+                          targetRate = rate;
+                          p.playbackRate = rate;
+                        }
+                      } else if (c === 'replay') {
+                        p.currentTime = 0;
+                        p.play().catch(()=>{});
+                      }
+                      setTimeout(poll, 120);
                     }
-                  } catch (e) {}
+                  } catch (e) {} finally {
+                    polling = false;
+                  }
                 }
-                setInterval(poll, 900);
-                p.addEventListener('ended', poll);
+                setInterval(poll, 500);
+                ['play', 'pause', 'seeked', 'ratechange', 'ended'].forEach(ev => p.addEventListener(ev, poll));
               </script>
             </body>
             </html>
