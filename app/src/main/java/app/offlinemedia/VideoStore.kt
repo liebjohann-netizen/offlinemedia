@@ -79,6 +79,7 @@ object VideoStore {
     private const val KEY_SKIP_FORWARD_SEC = "skip_forward_seconds" // 5, 10, 15, 30
     private const val KEY_CONFIRM_MARK_WATCHED = "confirm_mark_watched"
     private const val KEY_HOLD_FOR_2X = "hold_for_2x_enabled"
+    private const val KEY_AUTOPLAY_DELAY_SEC = "autoplay_delay_seconds" // 0 = off, else seconds (3, 5, 10, 15, 30)
     private const val KEY_LOW_VIDEO_HOURS = "low_video_hours_threshold"
     private const val KEY_LOW_VIDEO_NOTIFIED = "low_video_notified"
     private const val KEY_SEEN_QUICK_GUIDE = "seen_quick_guide_v1"
@@ -96,6 +97,14 @@ object VideoStore {
     )
 
     val SKIP_OPTIONS = listOf(5, 10, 15, 30)
+    val AUTOPLAY_DELAY_OPTIONS = listOf(
+        0 to "Aus",
+        3 to "3s",
+        5 to "5s",
+        10 to "10s",
+        15 to "15s",
+        30 to "30s",
+    )
     val LOW_VIDEO_HOURS_OPTIONS = listOf(
         0 to "Aus",
         5 to "5 Std.",
@@ -171,6 +180,13 @@ object VideoStore {
 
     fun setSkipForwardSeconds(context: Context, seconds: Int) {
         prefs(context).edit().putInt(KEY_SKIP_FORWARD_SEC, seconds).apply()
+    }
+
+    fun getAutoplayDelaySeconds(context: Context): Int =
+        prefs(context).getInt(KEY_AUTOPLAY_DELAY_SEC, 0).coerceIn(0, 60)
+
+    fun setAutoplayDelaySeconds(context: Context, seconds: Int) {
+        prefs(context).edit().putInt(KEY_AUTOPLAY_DELAY_SEC, seconds.coerceIn(0, 60)).apply()
     }
 
     fun isConfirmMarkWatched(context: Context): Boolean =

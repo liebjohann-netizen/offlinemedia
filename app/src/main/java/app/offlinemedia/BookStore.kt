@@ -20,6 +20,7 @@ data class BookItem(
     val lastOpenedAt: Long,
     val isRead: Boolean,
     val isKept: Boolean = false,
+    val progressFraction: Float = 0f,
     val description: String = "",
     val subjects: List<String> = emptyList(),
 )
@@ -165,6 +166,7 @@ object BookStore {
                                 lastOpenedAt = p.getLong("open_$rel", 0L),
                                 isRead = p.getBoolean("read_$rel", false),
                                 isKept = p.getBoolean("keep_$rel", false),
+                                progressFraction = p.getFloat("pct_$rel", 0f).coerceIn(0f, 1f),
                                 description = metaEntry?.description ?: "",
                                 subjects = metaEntry?.subjects ?: emptyList(),
                             )
@@ -202,12 +204,24 @@ object BookStore {
         val isBookFolder = dir.absolutePath !in roots && dir.parentFile?.absolutePath !in roots
         val hasBooksLeft = dir.walkTopDown().any { it.isFile && it.extension.lowercase() in BOOK_EXTS }
         if (isBookFolder && !hasBooksLeft) dir.deleteRecursively()
-        prefs(context).edit().remove("read_${book.relativePath}").remove("keep_${book.relativePath}").remove("open_${book.relativePath}").apply()
+        prefs(context).edit()
+            .remove("read_${book.relativePath}")
+            .remove("keep_${book.relativePath}")
+            .remove("open_${book.relativePath}")
+            .remove("pct_${book.relativePath}")
+            .apply()
         writeState(context)
     }
 
     fun markOpened(context: Context, key: String) {
         prefs(context).edit().putLong("open_$key", System.currentTimeMillis()).apply()
+    }
+
+    fun saveProgress(context: Context, key: String, fraction: Float) {
+        prefs(context).edit()
+            .putFloat("pct_$key", fraction.coerceIn(0f, 1f))
+            .putLong("open_$key", System.currentTimeMillis())
+            .apply()
     }
 
     fun toggleRead(context: Context, key: String): Boolean {

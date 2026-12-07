@@ -265,6 +265,7 @@ private fun OfflineMediaApp(
     var skipForwardSeconds by remember { mutableIntStateOf(VideoStore.getSkipForwardSeconds(context)) }
     var confirmMarkWatched by remember { mutableStateOf(VideoStore.isConfirmMarkWatched(context)) }
     var holdFor2xEnabled by remember { mutableStateOf(VideoStore.isHoldFor2xEnabled(context)) }
+    var autoplayDelaySeconds by remember { mutableIntStateOf(VideoStore.getAutoplayDelaySeconds(context)) }
     var lowVideoHours by remember { mutableIntStateOf(VideoStore.getLowVideoHoursThreshold(context)) }
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1029,6 +1030,34 @@ private fun OfflineMediaApp(
                                 )
                             }
                         }
+                    }
+
+                    // 3b. Optional Autoplay after video ends
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Autoplay (Nächstes Video)",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        SegmentRow {
+                            VideoStore.AUTOPLAY_DELAY_OPTIONS.forEach { (sec, label) ->
+                                Segment(
+                                    label = label,
+                                    selected = autoplayDelaySeconds == sec,
+                                    onClick = {
+                                        autoplayDelaySeconds = sec
+                                        VideoStore.setAutoplayDelaySeconds(context, sec)
+                                    }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Startet am Video-Ende nach dem Countdown automatisch das nächste Video aus „Als Nächstes“ (abbrechbar).",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
                     }
 
                     // 4. Individual Skip Times (Back & Forward)
@@ -2340,8 +2369,10 @@ private fun BookDetailView(
                 textAlign = TextAlign.Center,
             )
 
-            // Primary Read CTA
+            // Primary Read CTA + Reading Progress bar
             Spacer(Modifier.height(18.dp))
+            val detailPct = (book.progressFraction * 100f).toInt().coerceIn(0, 100)
+            val showDetailProgress = book.progressFraction > 0.005f && !book.isRead
             Button(
                 onClick = onRead,
                 shape = RoundedCornerShape(12.dp),
@@ -2355,10 +2386,47 @@ private fun BookDetailView(
                     .height(46.dp),
             ) {
                 Text(
-                    text = if (book.lastOpenedAt > 0L && !book.isRead) "Weiterlesen" else "Lesen",
+                    text = when {
+                        showDetailProgress -> "Weiterlesen · $detailPct %"
+                        book.lastOpenedAt > 0L && !book.isRead -> "Weiterlesen"
+                        else -> "Lesen"
+                    },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+
+            if (showDetailProgress) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 320.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0x2EFFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(book.progressFraction.coerceIn(0f, 1f))
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MinimalColors.TextPrimary)
+                        )
+                    }
+                    Text(
+                        text = "$detailPct %",
+                        color = MinimalColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
 
             // Expandable Klappentext / Description
@@ -2450,93 +2518,126 @@ private fun BookCard(
         }
     }
 
-    Row(
+    val progressPct = kotlin.math.round(book.progressFraction * 100f).toInt().coerceIn(0, 100)
+    val showProgress = book.progressFraction > 0.005f && !book.isRead
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(CardDark)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(width = 50.dp, height = 72.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color(0xFF262630)),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val cover = coverFile
-            if (cover != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(cover)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = book.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                    contentDescription = null,
-                    tint = TextSecondary,
-                    modifier = Modifier.size(24.dp)
-                )
+            Box(
+                modifier = Modifier
+                    .size(width = 50.dp, height = 72.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF262630)),
+                contentAlignment = Alignment.Center
+            ) {
+                val cover = coverFile
+                if (cover != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(cover)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = book.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
-        }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = book.title,
-                color = TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 19.sp
-            )
-            if (book.author.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = book.author,
-                    color = TextSecondary,
-                    fontSize = 13.sp,
+                    text = book.title,
+                    color = TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 19.sp
+                )
+                if (book.author.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = book.author,
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                val langTag = if (book.language.isNotBlank()) " · ${book.language.uppercase()}" else ""
+                val recentTag = if (book.lastOpenedAt > 0L && !book.isRead) " · Zuletzt gelesen" else ""
+                Text(
+                    text = "${book.genre}$langTag · ${book.extension}$recentTag",
+                    color = if (book.lastOpenedAt > 0L && !book.isRead) TextPrimary else MinimalColors.TextMuted,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(3.dp))
-            val langTag = if (book.language.isNotBlank()) " · ${book.language.uppercase()}" else ""
-            val recentTag = if (book.lastOpenedAt > 0L && !book.isRead) " · Zuletzt gelesen" else ""
-            Text(
-                text = "${book.genre}$langTag · ${book.extension}$recentTag",
-                color = if (book.lastOpenedAt > 0L && !book.isRead) TextPrimary else MinimalColors.TextMuted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
 
-        if (showDelete) {
-            IconButton(onClick = onLongClick, modifier = Modifier.size(40.dp)) {
+            if (showProgress) {
+                Text(
+                    text = "${progressPct.coerceAtLeast(1)} %",
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            if (showDelete) {
+                IconButton(onClick = onLongClick, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Löschen",
+                        tint = MinimalColors.TextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onToggleRead, modifier = Modifier.size(40.dp)) {
                 Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = "Löschen",
-                    tint = MinimalColors.TextMuted,
-                    modifier = Modifier.size(20.dp)
+                    imageVector = if (book.isKept) Icons.Default.Bookmark else Icons.Default.Check,
+                    contentDescription = "Als gelesen markieren",
+                    tint = if (book.isRead) TextPrimary else MinimalColors.TextMuted,
+                    modifier = Modifier.size(if (book.isKept) 21.dp else 25.dp)
                 )
             }
         }
-        IconButton(onClick = onToggleRead, modifier = Modifier.size(40.dp)) {
-            Icon(
-                imageVector = if (book.isKept) Icons.Default.Bookmark else Icons.Default.Check,
-                contentDescription = "Als gelesen markieren",
-                tint = if (book.isRead) TextPrimary else MinimalColors.TextMuted,
-                modifier = Modifier.size(if (book.isKept) 21.dp else 25.dp)
-            )
+
+        if (showProgress) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Color(0x28FFFFFF))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(book.progressFraction.coerceIn(0f, 1f))
+                        .height(3.dp)
+                        .background(MinimalColors.TextPrimary)
+                )
+            }
         }
     }
 }

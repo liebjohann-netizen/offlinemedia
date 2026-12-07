@@ -149,7 +149,11 @@ class PdfActivity : ComponentActivity() {
         val fontSp = prefs.getInt("font", 19)
 
         LaunchedEffect(Unit) {
-            snapshotFlow { listState.firstVisibleItemIndex }.collect { prefs.edit().putInt("pdf_$key", it).apply() }
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { pageIdx ->
+                prefs.edit().putInt("pdf_$key", pageIdx).apply()
+                val pct = if (pageCount <= 1) 1f else (pageIdx.toFloat() / (pageCount - 1)).coerceIn(0f, 1f)
+                BookStore.saveProgress(this@PdfActivity, key, pct)
+            }
         }
 
         val bg = if (night) Color(0xFF111113) else Color(0xFF26262A)

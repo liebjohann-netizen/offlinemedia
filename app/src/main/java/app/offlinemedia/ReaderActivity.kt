@@ -299,6 +299,7 @@ class ReaderActivity : ComponentActivity() {
             pageInfo = "Seite ${page + 1} von $pages · Kapitel ${chapter + 1}/${spine.size}"
             val size = cumSize[chapter + 1] - cumSize[chapter]
             bookPct = ((cumSize[chapter] + currentFrac * size) / cumSize.last()).coerceIn(0f, 1f)
+            BookStore.saveProgress(this@ReaderActivity, key, bookPct)
         }
 
         @JavascriptInterface fun edge(dir: Int) = runOnUiThread {

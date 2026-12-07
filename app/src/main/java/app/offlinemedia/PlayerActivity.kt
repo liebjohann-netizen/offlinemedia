@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -235,6 +236,7 @@ class PlayerActivity : ComponentActivity() {
     private var watchedThresholdPercent by mutableIntStateOf(95)
     private var confirmMarkWatched by mutableStateOf(true)
     private var holdFor2xEnabled by mutableStateOf(true)
+    private var autoplayDelaySeconds by mutableIntStateOf(0)
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
@@ -423,6 +425,7 @@ class PlayerActivity : ComponentActivity() {
                 skipBackSeconds = skipBackSeconds,
                 skipForwardSeconds = skipForwardSeconds,
                 holdFor2xEnabled = holdFor2xEnabled,
+                autoplayDelaySeconds = autoplayDelaySeconds,
                 brightnessFraction = brightnessFraction,
                 volumeFraction = volumeFraction,
                 currentRating = currentRating,
@@ -696,6 +699,7 @@ class PlayerActivity : ComponentActivity() {
         watchedThresholdPercent = VideoStore.getWatchedThresholdPercent(this)
         confirmMarkWatched = VideoStore.isConfirmMarkWatched(this)
         holdFor2xEnabled = VideoStore.isHoldFor2xEnabled(this)
+        autoplayDelaySeconds = VideoStore.getAutoplayDelaySeconds(this)
     }
 
     private fun readInitialBrightness(): Float {
@@ -1234,6 +1238,7 @@ private fun PlayerScreen(
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
     holdFor2xEnabled: Boolean,
+    autoplayDelaySeconds: Int,
     brightnessFraction: Float,
     volumeFraction: Float,
     currentRating: VideoRating,
@@ -2245,6 +2250,7 @@ private fun PlayerScreen(
                     currentRating = currentRating,
                     awaitingRating = awaitingCastRating,
                     isCastMode = castActive,
+                    autoplayDelaySeconds = autoplayDelaySeconds,
                     suggestions = suggestions,
                     canReplay = File(meta.filePath).exists(),
                     isYouTubeVideo = VideoStore.extractYoutubeId(File(meta.filePath)) != null,
@@ -3533,6 +3539,7 @@ private fun EndscreenOverlay(
     currentRating: VideoRating,
     awaitingRating: Boolean = false,
     isCastMode: Boolean = false,
+    autoplayDelaySeconds: Int = 0,
     suggestions: List<VideoItem>,
     canReplay: Boolean,
     isYouTubeVideo: Boolean,
@@ -3544,6 +3551,26 @@ private fun EndscreenOverlay(
     val scope = rememberCoroutineScope()
     var ratingCardDismissed by remember(meta.relativePath) {
         mutableStateOf(isCastMode && !awaitingRating && currentRating != VideoRating.NONE)
+    }
+    var autoplayCancelled by remember(meta.relativePath) { mutableStateOf(false) }
+    val autoplayTarget = suggestions.firstOrNull()
+    val autoplayActive = autoplayDelaySeconds > 0 && autoplayTarget != null && !awaitingRating && !autoplayCancelled
+    val totalAutoplayMs = (autoplayDelaySeconds * 1000L).coerceAtLeast(1000L)
+    var remainingAutoplayMs by remember(meta.relativePath, autoplayDelaySeconds) { mutableLongStateOf(totalAutoplayMs) }
+
+    LaunchedEffect(autoplayActive, autoplayTarget?.relativePath, autoplayDelaySeconds) {
+        if (!autoplayActive || autoplayTarget == null) return@LaunchedEffect
+        remainingAutoplayMs = totalAutoplayMs
+        val startMs = System.currentTimeMillis()
+        while (true) {
+            val left = (totalAutoplayMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(0L)
+            remainingAutoplayMs = left
+            if (left <= 0L) {
+                onPlaySuggestion(autoplayTarget)
+                break
+            }
+            delay(100L)
+        }
     }
 
     // If rated from the streaming device (or anywhere else) while Endscreen is open, dismiss the rating card smoothly
@@ -3560,6 +3587,9 @@ private fun EndscreenOverlay(
         lastObservedRating = currentRating
     }
 
+    val endCtx = LocalContext.current
+    var keptOnEnd by remember(meta.relativePath) { mutableStateOf(VideoStore.isKept(endCtx, meta.relativePath)) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -3570,6 +3600,109 @@ private fun EndscreenOverlay(
     ) {
         val isLandscape = maxWidth > maxHeight
 
+        @Composable
+        fun StatusPill() {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (awaitingRating) Color(0x26F0A020) else MinimalColors.SurfaceElevated)
+                    .border(
+                        0.75.dp,
+                        if (awaitingRating) Color(0x66F0A020) else MinimalColors.Hairline,
+                        RoundedCornerShape(7.dp),
+                    )
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (!awaitingRating) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MinimalColors.TextPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                val pillLabel = when {
+                    awaitingRating -> "Bitte bewerten"
+                    currentRating != VideoRating.NONE -> {
+                        val base = if (meta.isAudio) "Gehört" else "Geschaut"
+                        "$base · ${currentRating.label}"
+                    }
+                    meta.isAudio -> "Gehört"
+                    else -> "Geschaut"
+                }
+                Text(
+                    text = pillLabel,
+                    color = if (awaitingRating) Color(0xFFF6C26B) else MinimalColors.TextPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        @Composable
+        fun KeepButton(modifier: Modifier = Modifier) {
+            OutlinedButton(
+                onClick = {
+                    keptOnEnd = VideoStore.toggleKept(endCtx, meta.relativePath, File(meta.filePath))
+                    Toast.makeText(
+                        endCtx,
+                        if (keptOnEnd) "Dauerhaft behalten (nie löschen)" else "Behalten aufgehoben",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                shape = RoundedCornerShape(9.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = modifier.height(38.dp),
+            ) {
+                Icon(
+                    imageVector = if (keptOnEnd) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = "Behalten",
+                    tint = MinimalColors.TextPrimary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = if (keptOnEnd) "Behalten ✓" else "Behalten",
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        @Composable
+        fun ReplayButton(modifier: Modifier = Modifier) {
+            OutlinedButton(
+                onClick = {
+                    autoplayCancelled = true
+                    onReplay()
+                },
+                shape = RoundedCornerShape(9.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = modifier.height(38.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Replay,
+                    contentDescription = "Nochmal",
+                    tint = MinimalColors.TextPrimary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "Nochmal",
+                    color = MinimalColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -3577,109 +3710,144 @@ private fun EndscreenOverlay(
                 .padding(
                     start = 18.dp,
                     end = 18.dp,
-                    top = if (isLandscape) 18.dp else 36.dp,
+                    top = if (isLandscape) 16.dp else 18.dp,
                     bottom = 20.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Top bar: Status + Replay + Close
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            // Top bar: responsive layout (single row in landscape, clean stacked header in portrait)
+            if (isLandscape) {
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (awaitingRating) Color(0x26F0A020) else MinimalColors.SurfaceElevated)
-                        .border(
-                            0.75.dp,
-                            if (awaitingRating) Color(0x66F0A020) else MinimalColors.Hairline,
-                            RoundedCornerShape(7.dp),
-                        )
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (!awaitingRating) {
+                    StatusPill()
+                    Text(
+                        text = meta.title,
+                        color = MinimalColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canReplay) {
+                        KeepButton()
+                        ReplayButton()
+                    }
+                    IconButton(onClick = { autoplayCancelled = true; onClose() }, modifier = Modifier.size(38.dp)) {
                         Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            tint = MinimalColors.TextPrimary,
-                            modifier = Modifier.size(13.dp)
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Schließen",
+                            tint = MinimalColors.TextSecondary
                         )
                     }
-                    val pillLabel = when {
-                        awaitingRating -> "Bitte bewerten"
-                        currentRating != VideoRating.NONE -> {
-                            val base = if (meta.isAudio) "Gehört" else "Geschaut"
-                            "$base · ${currentRating.label}"
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusPill()
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { autoplayCancelled = true; onClose() }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Schließen",
+                                tint = MinimalColors.TextSecondary
+                            )
                         }
-                        meta.isAudio -> "Gehört"
-                        else -> "Geschaut"
                     }
                     Text(
-                        text = pillLabel,
-                        color = if (awaitingRating) Color(0xFFF6C26B) else MinimalColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
+                        text = meta.title,
+                        color = MinimalColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 20.sp,
                     )
-                }
-
-                Text(
-                    text = meta.title,
-                    color = MinimalColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                if (canReplay) {
-                    val endCtx = LocalContext.current
-                    var keptOnEnd by remember(meta.relativePath) { mutableStateOf(VideoStore.isKept(endCtx, meta.relativePath)) }
-                    OutlinedButton(
-                        onClick = {
-                            keptOnEnd = VideoStore.toggleKept(endCtx, meta.relativePath, File(meta.filePath))
-                            Toast.makeText(
-                                endCtx,
-                                if (keptOnEnd) "Dauerhaft behalten (nie löschen)" else "Behalten aufgehoben",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (keptOnEnd) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
-                            contentDescription = "Behalten",
-                            tint = MinimalColors.TextPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (keptOnEnd) "Behalten ✓" else "Behalten", color = MinimalColors.TextPrimary, fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onReplay,
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Replay,
-                            contentDescription = "Nochmal",
-                            tint = MinimalColors.TextPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Nochmal", color = MinimalColors.TextPrimary, fontSize = 12.sp)
+                    if (canReplay) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KeepButton(Modifier.weight(1f))
+                            ReplayButton(Modifier.weight(1f))
+                        }
                     }
                 }
+            }
 
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Schließen",
-                        tint = MinimalColors.TextSecondary
-                    )
+            // Optional Autoplay countdown bar
+            AnimatedVisibility(
+                visible = autoplayActive && autoplayTarget != null,
+                enter = fadeIn(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                if (autoplayTarget != null) {
+                    val secsLeft = ((remainingAutoplayMs + 999L) / 1000L).coerceAtLeast(1L)
+                    val progress = (remainingAutoplayMs.toFloat() / totalAutoplayMs.toFloat()).coerceIn(0f, 1f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MinimalColors.SurfaceElevated)
+                            .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(12.dp)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Nächstes Video in $secsLeft s",
+                                    color = MinimalColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = autoplayTarget.title,
+                                    color = MinimalColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(
+                                onClick = { autoplayCancelled = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = "Abbrechen",
+                                    color = MinimalColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(Color(0x24FFFFFF))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progress)
+                                    .height(3.dp)
+                                    .background(MinimalColors.TextPrimary)
+                            )
+                        }
+                    }
                 }
             }
 
