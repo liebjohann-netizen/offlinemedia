@@ -35,6 +35,16 @@ data class CastSuggestion(
  * bidirectional remote control, and in-browser Endscreen rating + next-video picker.
  */
 object LocalCastServer {
+    interface Listener {
+        fun onRemoteFinish()
+        fun onRemoteEnded()
+        fun onRemoteRate(ratingWire: String)
+        fun onRemoteNext(relativePath: String)
+        fun onRemoteReplay()
+    }
+
+    @Volatile var listener: Listener? = null
+
     private val pool = Executors.newCachedThreadPool()
     private var serverSocket: ServerSocket? = null
     @Volatile private var running = false
@@ -89,6 +99,8 @@ object LocalCastServer {
     @Volatile private var lastClientLabel: String = ""
 
     fun isRunning(): Boolean = running
+
+    fun getLastClientSeenMs(): Long = lastClientSeenMs.get()
 
     fun isClientConnected(): Boolean =
         running && (System.currentTimeMillis() - lastClientSeenMs.get()) < 8_000L
@@ -281,6 +293,10 @@ object LocalCastServer {
                         handleRemoteFinish(query)
                         serveStatusJson(out)
                     }
+                    "/replay" -> {
+                        handleRemoteReplay(query)
+                        serveStatusJson(out)
+                    }
                     "/thumb" -> serveSuggestionThumb(out, query)
                     "/media" -> serveMediaFile(out, method == "HEAD", rangeHeader)
                     else -> sendSimple(out, "404 Not Found", "text/plain; charset=utf-8", "Not Found".toByteArray())
@@ -313,6 +329,7 @@ object LocalCastServer {
         val ended = q["ended"] == "1"
         val now = System.currentTimeMillis()
 
+        var becameEnded = false
         synchronized(stateLock) {
             val activeFresh = activeClientId.isNotEmpty() && (now - activeClientSeenMs) < 6_000L
             val isSameClient = cid == activeClientId
@@ -332,10 +349,16 @@ object LocalCastServer {
             q["dur"]?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }?.let {
                 remoteDurMs = (it * 1000).toLong()
             }
-            if (ended) remoteEnded = true
+            if (ended && !remoteEnded) {
+                remoteEnded = true
+                becameEnded = true
+            }
             q["paused"]?.let { remotePaused = paused }
             q["rate"]?.toFloatOrNull()?.takeIf { it in 0.25f..3.0f }?.let { remoteSpeed = it }
             remoteReportSeq.incrementAndGet()
+        }
+        if (becameEnded) {
+            listener?.onRemoteEnded()
         }
     }
 
@@ -345,21 +368,31 @@ object LocalCastServer {
         if (q["v"]?.toIntOrNull() != curVer) return
         val rating = q["rating"]?.lowercase() ?: return
         if (rating !in setOf("dislike", "neutral", "like")) return
+        val activeListener = listener
         synchronized(stateLock) {
             currentRatingWire = rating
             awaitingRating = false
-            pendingRating = curVer to rating
+            if (activeListener == null) {
+                pendingRating = curVer to rating
+            }
         }
+        activeListener?.onRemoteRate(rating)
     }
 
     private fun handleRemoteNext(query: String) {
         val q = parseQuery(query)
         val curVer = mediaVersion.get()
         if (q["v"]?.toIntOrNull() != curVer) return
-        val idx = q["i"]?.toIntOrNull() ?: return
-        val item = suggestions.getOrNull(idx) ?: return
-        synchronized(stateLock) {
-            pendingNextPath = curVer to item.relativePath
+        val pathParam = q["p"]?.takeIf { it.isNotBlank() }
+        val idx = q["i"]?.toIntOrNull()
+        val relPath = pathParam ?: idx?.let { suggestions.getOrNull(it)?.relativePath } ?: return
+        val activeListener = listener
+        if (activeListener != null) {
+            activeListener.onRemoteNext(relPath)
+        } else {
+            synchronized(stateLock) {
+                pendingNextPath = curVer to relPath
+            }
         }
     }
 
@@ -367,12 +400,23 @@ object LocalCastServer {
         val q = parseQuery(query)
         val curVer = mediaVersion.get()
         if (q["v"]?.toIntOrNull() != curVer) return
+        val activeListener = listener
         synchronized(stateLock) {
             remoteEnded = true
             remotePaused = true
-            awaitingRating = true
-            pendingFinishRequestVersion = curVer
+            if (activeListener == null) {
+                awaitingRating = true
+                pendingFinishRequestVersion = curVer
+            }
         }
+        activeListener?.onRemoteFinish()
+    }
+
+    private fun handleRemoteReplay(query: String) {
+        val q = parseQuery(query)
+        val curVer = mediaVersion.get()
+        if (q["v"]?.toIntOrNull() != curVer) return
+        listener?.onRemoteReplay()
     }
 
     private fun serveSuggestionThumb(out: OutputStream, query: String) {
@@ -409,7 +453,7 @@ object LocalCastServer {
         val rateStr = String.format(Locale.US, "%.2f", targetSpeed)
         val suggJson = suggestions.mapIndexed { idx, s ->
             val hasThumb = s.thumbnailPath?.let { File(it).exists() } == true
-            """{"i":$idx,"title":"${jsonEscape(s.title)}","folder":"${jsonEscape(s.folder)}","dur":"${jsonEscape(s.durationText)}","thumb":$hasThumb}"""
+            """{"i":$idx,"path":"${jsonEscape(s.relativePath)}","title":"${jsonEscape(s.title)}","folder":"${jsonEscape(s.folder)}","dur":"${jsonEscape(s.durationText)}","thumb":$hasThumb}"""
         }.joinToString(",")
         val json = """{"version":${mediaVersion.get()},"title":"$escapedTitle","isAudio":$currentIsAudio,"startSec":${effectiveStartSec()},"rate":$rateStr,"cmdSeq":${cmdSeq.get()},"cmd":"$escapedCmd","ended":$remoteEnded,"awaitingRating":$awaitingRating,"rating":"${jsonEscape(currentRatingWire)}","suggestions":[$suggJson]}"""
         sendSimple(out, "200 OK", "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
@@ -450,20 +494,22 @@ object LocalCastServer {
                 .endpill{font-size:12px;font-weight:600;padding:4px 10px;border-radius:8px;background:#1b1b20;border:1px solid #2e2e36;color:#d4d4d8}
                 .endpill.done{background:rgba(74,222,128,0.16);border-color:rgba(74,222,128,0.4);color:#86efac}
                 .endtitle{font-size:16px;font-weight:600;flex:1;min-width:180px}
-                .card{background:#141418;border:1px solid #26262c;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}
+                .card{background:#141418;border:1px solid #26262c;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px;transition:opacity .22s ease,max-height .28s ease,padding .28s ease,margin .28s ease,border-width .28s ease;max-height:320px;overflow:hidden}
+                .card.hidden{opacity:0;max-height:0;padding-top:0;padding-bottom:0;margin:0;border-width:0;pointer-events:none}
                 .card-label{font-size:12px;font-weight:600;color:#a1a1aa;text-transform:uppercase;letter-spacing:0.04em}
-                .rate-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-                .rate-btn{appearance:none;border:1px solid #2e2e36;background:#1b1b20;color:#f2f2f4;border-radius:12px;padding:14px 8px;font-size:15px;font-weight:600;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;transition:transform .08s,background .15s,border-color .15s}
-                .rate-btn:hover{background:#25252d;border-color:#444450}
+                .rate-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;background:#0e0e11;border:1px solid #26262c;border-radius:12px;padding:4px}
+                .rate-btn{appearance:none;border:none;background:transparent;color:#a1a1aa;border-radius:9px;padding:12px 8px;font-size:14px;font-weight:500;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;transition:transform .08s,background .15s,color .15s}
+                .rate-btn:hover{background:#1b1b22;color:#f2f2f4}
                 .rate-btn:active{transform:scale(0.97)}
-                .rate-btn.active{background:#f2f2f4;color:#0a0a0c;border-color:#f2f2f4}
-                .rate-emoji{font-size:24px;line-height:1}
-                .rate-note{font-size:12px;color:#a1a1aa;line-height:1.4}
+                .rate-btn.active{background:#f2f2f4;color:#0a0a0c;font-weight:600}
+                .rate-icon{width:20px;height:20px;display:block;flex-shrink:0}
+                .rate-note{font-size:12px;color:#8a8a93;line-height:1.4}
                 .sugg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
-                .sugg-card{background:#141418;border:1px solid #26262c;border-radius:12px;overflow:hidden;cursor:pointer;text-align:left;padding:0;color:inherit;display:flex;flex-direction:column;transition:border-color .15s,transform .08s}
+                .sugg-card{background:#141418;border:1px solid #26262c;border-radius:12px;overflow:hidden;cursor:pointer;text-align:left;padding:0;color:inherit;display:flex;flex-direction:column;transition:border-color .15s,transform .08s,opacity .15s}
                 .sugg-card:hover{border-color:#52525e}
                 .sugg-card:active{transform:scale(0.98)}
-                .sugg-thumb{position:relative;aspect-ratio:16/9;background:#0a0a0c;width:100%;display:flex;align-items:center;justify-content:center;color:#71717a;font-size:24px}
+                .sugg-card.loading{opacity:0.55;pointer-events:none}
+                .sugg-thumb{position:relative;aspect-ratio:16/9;background:#0a0a0c;width:100%;display:flex;align-items:center;justify-content:center;color:#71717a}
                 .sugg-thumb img{width:100%;height:100%;object-fit:cover;display:block}
                 .sugg-dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,0.78);color:#fff;font-size:11px;font-weight:600;padding:2px 6px;border-radius:4px}
                 .sugg-body{padding:10px 12px;display:flex;flex-direction:column;gap:4px}
@@ -489,12 +535,21 @@ object LocalCastServer {
                     <button class="hbtn" id="btnReplay" type="button">Nochmal</button>
                   </div>
 
-                  <div class="card">
-                    <div class="card-label">Wie hat es dir gefallen?</div>
+                  <div class="card" id="rateCard">
+                    <div class="card-label">Bewertung</div>
                     <div class="rate-row">
-                      <button class="rate-btn" data-rating="dislike" type="button"><span class="rate-emoji">👎</span><span>Schlecht</span></button>
-                      <button class="rate-btn" data-rating="neutral" type="button"><span class="rate-emoji">😐</span><span>Mittel</span></button>
-                      <button class="rate-btn" data-rating="like" type="button"><span class="rate-emoji">👍</span><span>Gut</span></button>
+                      <button class="rate-btn" data-rating="dislike" type="button">
+                        <svg class="rate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+                        <span>Schlecht</span>
+                      </button>
+                      <button class="rate-btn" data-rating="neutral" type="button">
+                        <svg class="rate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span>Mittel</span>
+                      </button>
+                      <button class="rate-btn" data-rating="like" type="button">
+                        <svg class="rate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+                        <span>Gut</span>
+                      </button>
                     </div>
                     <div class="rate-note" id="rateNote">Erst nach deiner Bewertung wird das Video als geschaut markiert &amp; gelöscht.</div>
                   </div>
@@ -511,6 +566,7 @@ object LocalCastServer {
                 const endEl = document.getElementById('endscreen');
                 const endPill = document.getElementById('endPill');
                 const endTitle = document.getElementById('endTitle');
+                const rateCard = document.getElementById('rateCard');
                 const rateNote = document.getElementById('rateNote');
                 const suggWrap = document.getElementById('suggWrap');
                 const suggGrid = document.getElementById('suggGrid');
@@ -524,8 +580,10 @@ object LocalCastServer {
                 let lastCmdSeq = ${cmdSeq.get()};
                 let soughtInitial = false;
                 let polling = false;
+                let switchingNext = false;
                 let lastSuggKey = '';
                 let localEnded = false;
+                let hideCardTimer = null;
 
                 function applyInitial() {
                   if (targetRate > 0) {
@@ -555,18 +613,58 @@ object LocalCastServer {
                   } catch (e) {}
                 }
 
-                function updateRatingUi(rating, awaiting) {
+                function updateRatingUi(rating, awaiting, immediate) {
                   rateBtns.forEach(b => b.classList.toggle('active', b.dataset.rating === rating));
                   if (rating) {
-                    const labels = { like: 'Gut 👍', neutral: 'Mittel 😐', dislike: 'Schlecht 👎' };
-                    endPill.textContent = '✓ Bewertet · ' + (labels[rating] || rating);
+                    const labels = { like: 'Gut', neutral: 'Mittel', dislike: 'Schlecht' };
+                    endPill.textContent = 'Bewertet · ' + (labels[rating] || rating);
                     endPill.classList.add('done');
                     rateNote.textContent = 'Bewertung gespeichert – Video wurde als geschaut markiert.';
-                  } else if (awaiting) {
-                    endPill.textContent = 'Bewertung ausstehend';
-                    endPill.classList.remove('done');
-                    rateNote.textContent = 'Erst nach deiner Bewertung wird das Video als geschaut markiert & gelöscht.';
+                    if (hideCardTimer) { clearTimeout(hideCardTimer); hideCardTimer = null; }
+                    if (immediate) {
+                      rateCard.classList.add('hidden');
+                    } else if (!rateCard.classList.contains('hidden')) {
+                      hideCardTimer = setTimeout(() => {
+                        rateCard.classList.add('hidden');
+                        hideCardTimer = null;
+                      }, 220);
+                    }
+                  } else {
+                    if (hideCardTimer) { clearTimeout(hideCardTimer); hideCardTimer = null; }
+                    rateCard.classList.remove('hidden');
+                    if (awaiting) {
+                      endPill.textContent = 'Bewertung ausstehend';
+                      endPill.classList.remove('done');
+                      rateNote.textContent = 'Erst nach deiner Bewertung wird das Video als geschaut markiert & gelöscht.';
+                    } else {
+                      endPill.textContent = 'Geschaut';
+                      endPill.classList.remove('done');
+                      rateNote.textContent = 'Wie hat es dir gefallen?';
+                    }
                   }
+                }
+
+                function applyNewMedia(s) {
+                  if (Boolean(s.isAudio) !== Boolean(curIsAudio)) {
+                    location.reload();
+                    return;
+                  }
+                  curVersion = s.version;
+                  startSec = s.startSec || 0;
+                  targetRate = s.rate || 1;
+                  soughtInitial = false;
+                  localEnded = false;
+                  switchingNext = false;
+                  endEl.classList.remove('open');
+                  document.getElementById('title').textContent = s.title || '';
+                  endTitle.textContent = s.title || '';
+                  document.title = (s.title || 'OfflineMedia') + ' · OfflineMedia Cast';
+                  updateRatingUi(s.rating || '', Boolean(s.awaitingRating), true);
+                  if (!s.rating) rateCard.classList.remove('hidden');
+                  renderSuggestions(s.suggestions);
+                  p.src = '/media?v=' + curVersion;
+                  p.load();
+                  p.play().catch(() => {});
                 }
 
                 function renderSuggestions(list) {
@@ -585,7 +683,7 @@ object LocalCastServer {
                     btn.className = 'sugg-card';
                     const thumbHtml = item.thumb
                       ? '<img src="/thumb?v=' + curVersion + '&i=' + item.i + '" alt=""/>'
-                      : '▶';
+                      : '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>';
                     const durHtml = item.dur ? '<span class="sugg-dur">' + item.dur + '</span>' : '';
                     btn.innerHTML =
                       '<div class="sugg-thumb">' + thumbHtml + durHtml + '</div>' +
@@ -596,9 +694,25 @@ object LocalCastServer {
                     btn.querySelector('.sugg-title').textContent = item.title || '';
                     btn.querySelector('.sugg-folder').textContent = item.folder || '';
                     btn.addEventListener('click', () => {
-                      fetch('/next?v=' + curVersion + '&i=' + item.i, {cache: 'no-store'})
-                        .then(() => setTimeout(poll, 250))
-                        .catch(() => {});
+                      if (switchingNext) return;
+                      switchingNext = true;
+                      btn.classList.add('loading');
+                      const qs = 'v=' + curVersion + '&i=' + item.i + (item.path ? '&p=' + encodeURIComponent(item.path) : '');
+                      fetch('/next?' + qs, {cache: 'no-store'})
+                        .then(res => res.json())
+                        .then(s => {
+                          if (s && s.version !== curVersion) {
+                            applyNewMedia(s);
+                          } else {
+                            switchingNext = false;
+                            btn.classList.remove('loading');
+                            setTimeout(poll, 250);
+                          }
+                        })
+                        .catch(() => {
+                          switchingNext = false;
+                          btn.classList.remove('loading');
+                        });
                     });
                     suggGrid.appendChild(btn);
                   });
@@ -613,10 +727,10 @@ object LocalCastServer {
                 rateBtns.forEach(btn => {
                   btn.addEventListener('click', () => {
                     const r = btn.dataset.rating;
-                    updateRatingUi(r, false);
+                    updateRatingUi(r, false, false);
                     fetch('/rate?v=' + curVersion + '&rating=' + encodeURIComponent(r), {cache: 'no-store'})
                       .then(res => res.json())
-                      .then(s => { updateRatingUi(s.rating, s.awaitingRating); renderSuggestions(s.suggestions); })
+                      .then(s => { updateRatingUi(s.rating, s.awaitingRating, false); renderSuggestions(s.suggestions); })
                       .catch(() => {});
                   });
                 });
@@ -626,15 +740,20 @@ object LocalCastServer {
                   openEndscreen();
                   fetch('/finish?v=' + curVersion, {cache: 'no-store'})
                     .then(res => res.json())
-                    .then(s => { updateRatingUi(s.rating, s.awaitingRating); renderSuggestions(s.suggestions); })
+                    .then(s => { updateRatingUi(s.rating, s.awaitingRating, Boolean(s.rating)); renderSuggestions(s.suggestions); })
                     .catch(() => {});
                 });
 
                 document.getElementById('btnReplay').addEventListener('click', () => {
                   localEnded = false;
                   endEl.classList.remove('open');
-                  p.currentTime = 0;
-                  p.play().catch(() => {});
+                  fetch('/replay?v=' + curVersion, {cache: 'no-store'})
+                    .then(res => res.json())
+                    .then(s => {
+                      if (s && s.version !== curVersion) applyNewMedia(s);
+                      else { p.currentTime = 0; p.play().catch(() => {}); }
+                    })
+                    .catch(() => { p.currentTime = 0; p.play().catch(() => {}); });
                 });
 
                 p.addEventListener('ended', () => {
@@ -643,7 +762,7 @@ object LocalCastServer {
                 });
 
                 async function poll() {
-                  if (polling) return;
+                  if (polling || switchingNext) return;
                   polling = true;
                   try {
                     const q = 'cid=' + cid
@@ -656,30 +775,13 @@ object LocalCastServer {
                     const r = await fetch('/status?' + q, {cache: 'no-store'});
                     const s = await r.json();
                     if (s.version !== curVersion) {
-                      if (Boolean(s.isAudio) !== Boolean(curIsAudio)) {
-                        location.reload();
-                        return;
-                      }
-                      curVersion = s.version;
-                      startSec = s.startSec || 0;
-                      targetRate = s.rate || 1;
-                      soughtInitial = false;
-                      localEnded = false;
-                      endEl.classList.remove('open');
-                      document.getElementById('title').textContent = s.title || '';
-                      endTitle.textContent = s.title || '';
-                      document.title = (s.title || 'OfflineMedia') + ' · OfflineMedia Cast';
-                      updateRatingUi('', false);
-                      renderSuggestions(s.suggestions);
-                      p.src = '/media?v=' + curVersion;
-                      p.load();
-                      p.play().catch(() => {});
+                      applyNewMedia(s);
                       return;
                     }
                     renderSuggestions(s.suggestions);
                     if (s.ended || s.awaitingRating || localEnded) {
                       endEl.classList.add('open');
-                      updateRatingUi(s.rating, s.awaitingRating);
+                      updateRatingUi(s.rating, s.awaitingRating, false);
                     }
                     if (s.cmdSeq !== lastCmdSeq) {
                       lastCmdSeq = s.cmdSeq;

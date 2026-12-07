@@ -209,6 +209,7 @@ class PlayerActivity : ComponentActivity() {
     private var castRemotePaused by mutableStateOf(false)
     private var castLastSavedPosMs = -1L
     private var castLastReportSeq = -1
+    private var castLastStateRev = -1
     private var castLastTickWallMs = 0L
     private var castSeekIgnoreUntilMs = 0L
     private var castPauseIgnoreUntilMs = 0L
@@ -282,12 +283,45 @@ class PlayerActivity : ComponentActivity() {
         volumeFraction = readSystemVolume()
         reloadSettings()
 
-        activeMeta = extractMetaFromIntent(intent) ?: PlaybackService.currentMeta
+        val intentMeta = extractMetaFromIntent(intent)
+        activeMeta = intentMeta ?: CastForegroundService.currentMeta ?: PlaybackService.currentMeta
         if (activeMeta == null) {
             finish()
             return
         }
-        currentRating = VideoStore.getRating(this, activeMeta!!.relativePath)
+        if (LocalCastServer.isRunning()) {
+            val currentCastMeta = CastForegroundService.currentMeta
+            if (intentMeta != null && currentCastMeta?.relativePath != intentMeta.relativePath) {
+                val savedPos = VideoStore.getPositionMs(this, intentMeta.relativePath)
+                val savedDur = VideoStore.getDurationMs(this, intentMeta.relativePath)
+                val resumeStartMs = if (savedPos > 0L && (savedDur <= 0L || savedPos < savedDur - 3_000L)) {
+                    (savedPos - 5_000L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                positionMs = resumeStartMs
+                durationMs = savedDur
+                CastForegroundService.startOrUpdate(
+                    context = this,
+                    meta = intentMeta,
+                    positionSec = resumeStartMs / 1000L,
+                    speed = currentSpeed,
+                    forceReload = true,
+                )
+            }
+            castActive = true
+            castUrl = LocalCastServer.getUrl()
+            castClientLabel = LocalCastServer.getClientLabel()
+            castRemotePaused = LocalCastServer.remotePaused
+            activeMeta = CastForegroundService.currentMeta ?: activeMeta
+            currentRating = CastForegroundService.currentRating
+            awaitingCastRating = CastForegroundService.awaitingRating
+            showEndscreen = CastForegroundService.ended
+            suggestions = CastForegroundService.suggestions
+            castLastStateRev = CastForegroundService.stateRevision.get()
+        } else {
+            currentRating = VideoStore.getRating(this, activeMeta!!.relativePath)
+        }
 
         setContent {
             val scope = rememberCoroutineScope()
@@ -319,6 +353,14 @@ class PlayerActivity : ComponentActivity() {
                             showCastOverlay = false
                         }
                         syncRemoteProgress()
+                    } else if (castActive) {
+                        // Cast was stopped externally (e.g. via Notification "Beenden" or idle auto-stop)
+                        castActive = false
+                        castUrl = null
+                        castClientLabel = ""
+                        castRemotePaused = false
+                        awaitingCastRating = false
+                        showCastOverlay = false
                     }
                     sleepTick++
                     delay(400L)
@@ -329,28 +371,27 @@ class PlayerActivity : ComponentActivity() {
             LaunchedEffect(showEndscreen, castActive, activeMeta?.relativePath) {
                 val meta = activeMeta ?: return@LaunchedEffect
                 if (showEndscreen || castActive) {
-                    val loaded = withContext(Dispatchers.IO) {
-                        VideoStore.getSuggestions(
-                            context = this@PlayerActivity,
-                            currentRelativePath = meta.relativePath,
-                            currentFolder = meta.folder,
-                            isAudio = meta.isAudio,
-                            limit = 6,
-                        )
+                    val serviceSugg = if (castActive && CastForegroundService.currentMeta?.relativePath == meta.relativePath) {
+                        CastForegroundService.suggestions
+                    } else {
+                        emptyList()
                     }
-                    suggestions = loaded
-                    if (LocalCastServer.isRunning()) {
-                        LocalCastServer.setSuggestions(
-                            loaded.map { item ->
-                                CastSuggestion(
-                                    relativePath = item.relativePath,
-                                    title = item.title,
-                                    folder = item.folder,
-                                    durationText = VideoStore.formatDuration(item.durationMs),
-                                    thumbnailPath = item.thumbnailFile?.absolutePath,
-                                )
-                            }
-                        )
+                    if (serviceSugg.isNotEmpty()) {
+                        suggestions = serviceSugg
+                    } else {
+                        val loaded = withContext(Dispatchers.IO) {
+                            VideoStore.getSuggestions(
+                                context = this@PlayerActivity,
+                                currentRelativePath = meta.relativePath,
+                                currentFolder = meta.folder,
+                                isAudio = meta.isAudio,
+                                limit = 6,
+                            )
+                        }
+                        suggestions = loaded
+                        if (LocalCastServer.isRunning()) {
+                            CastForegroundService.setSuggestions(loaded)
+                        }
                     }
                 }
             }
@@ -530,7 +571,7 @@ class PlayerActivity : ComponentActivity() {
                         castRemotePaused = false
                         castLastSavedPosMs = -1L
                         castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_000L
-                        LocalCastServer.updateMedia(file, meta.title, meta.isAudio, 0L, speed = currentSpeed, forceReload = true)
+                        CastForegroundService.handleReplay(this)
                     } else {
                         controller?.let { mc ->
                             mc.setMediaItem(buildMediaItem(meta), 0L)
@@ -576,12 +617,26 @@ class PlayerActivity : ComponentActivity() {
             endPromptDismissed = false
             currentRating = VideoStore.getRating(this, newMeta.relativePath)
             if (LocalCastServer.isRunning()) {
-                positionMs = 0L
+                val savedPos = VideoStore.getPositionMs(this, newMeta.relativePath)
+                val savedDur = VideoStore.getDurationMs(this, newMeta.relativePath)
+                val resumeStartMs = if (savedPos > 0L && (savedDur <= 0L || savedPos < savedDur - 3_000L)) {
+                    (savedPos - 5_000L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                positionMs = resumeStartMs
+                durationMs = savedDur
                 castRemotePaused = false
                 castLastSavedPosMs = -1L
+                castLastReportSeq = -1
                 castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_000L
-                PlaybackService.currentMeta = newMeta
-                LocalCastServer.updateMedia(File(newMeta.filePath), newMeta.title, newMeta.isAudio, 0L, speed = currentSpeed, forceReload = true)
+                CastForegroundService.startOrUpdate(
+                    context = this,
+                    meta = newMeta,
+                    positionSec = resumeStartMs / 1000L,
+                    speed = currentSpeed,
+                    forceReload = true,
+                )
             } else {
                 controller?.let { startOrResumePlayback(it, newMeta) }
             }
@@ -629,9 +684,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
-            LocalCastServer.stop()
-        }
+        // Keep LocalCastServer + CastForegroundService running when closing the app/activity;
+        // the user explicitly stops casting via "Beenden" (UI or Notification) or idle auto-stop.
         super.onDestroy()
     }
 
@@ -723,7 +777,7 @@ class PlayerActivity : ComponentActivity() {
         VideoStore.setPlaybackSpeed(this, value)
         if (tempHoldSpeed == null) controller?.playbackParameters = PlaybackParameters(value)
         if (LocalCastServer.isRunning()) {
-            LocalCastServer.sendRemoteCommand("speed:" + String.format(java.util.Locale.US, "%.2f", value))
+            CastForegroundService.updateSpeed(value)
         }
     }
 
@@ -775,21 +829,32 @@ class PlayerActivity : ComponentActivity() {
         stopTempSpeed()
         controller?.let { mc -> if (mc.isPlaying) mc.pause() }
         val posSec = (if (castActive) positionMs else (controller?.currentPosition ?: positionMs)).coerceAtLeast(0L) / 1000L
-        val url = LocalCastServer.start(file, meta.title, meta.isAudio, posSec, speed = currentSpeed)
-        LocalCastServer.setRatingState(
-            awaiting = awaitingCastRating,
-            ratingWire = if (currentRating != VideoRating.NONE) currentRating.wireValue else "",
+        val url = CastForegroundService.startOrUpdate(
+            context = this,
+            meta = meta,
+            positionSec = posSec,
+            speed = currentSpeed,
         )
         castActive = LocalCastServer.isRunning()
         castUrl = url
         castClientLabel = LocalCastServer.getClientLabel()
         castRemotePaused = LocalCastServer.remotePaused
+        castLastStateRev = CastForegroundService.stateRevision.get()
         showCastOverlay = true
     }
 
     private fun handleRatingSelected(rating: VideoRating) {
         val meta = activeMeta ?: return
         currentRating = rating
+        if (LocalCastServer.isRunning()) {
+            val toastMsg = CastForegroundService.handleRate(this, rating)
+            awaitingCastRating = CastForegroundService.awaitingRating
+            castLastStateRev = CastForegroundService.stateRevision.get()
+            if (toastMsg != null) {
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val file = File(meta.filePath)
         if (awaitingCastRating) {
             awaitingCastRating = false
@@ -849,31 +914,52 @@ class PlayerActivity : ComponentActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    /** Sync remote browser state, ratings & next-video clicks without seeking/decoding on the phone. */
+    /** Sync remote browser state, ratings & next-video switches from CastForegroundService. */
     private fun syncRemoteProgress() {
+        val rev = CastForegroundService.stateRevision.get()
+        if (rev != castLastStateRev) {
+            castLastStateRev = rev
+            val serviceMeta = CastForegroundService.currentMeta
+            if (serviceMeta != null && serviceMeta.relativePath != activeMeta?.relativePath) {
+                activeMeta = serviceMeta
+                showSleepDialog = false
+                showCastOverlay = false
+                pausedForSettings = false
+                endPromptDismissed = false
+                positionMs = LocalCastServer.startPositionSec * 1000L
+                durationMs = VideoStore.getDurationMs(this, serviceMeta.relativePath)
+                castRemotePaused = false
+                castLastSavedPosMs = -1L
+                castLastReportSeq = -1
+                castLastTickWallMs = System.currentTimeMillis()
+                castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_200L
+            }
+            if (CastForegroundService.suggestions.isNotEmpty()) {
+                suggestions = CastForegroundService.suggestions
+            }
+            currentRating = CastForegroundService.currentRating
+            awaitingCastRating = CastForegroundService.awaitingRating
+            val shouldShowEnd = CastForegroundService.ended
+            if (shouldShowEnd && !showEndscreen) {
+                showSleepDialog = false
+                showCastOverlay = false
+                pausedForSettings = false
+                stopTempSpeed()
+                controller?.pause()
+                controller?.stop()
+                controller?.clearMediaItems()
+                showEndscreen = true
+                controlsVisible = false
+            } else if (!shouldShowEnd && showEndscreen) {
+                showEndscreen = false
+                controlsVisible = true
+            }
+        }
+
         val meta = activeMeta ?: return
-
-        // Handle finish / rating / next-video actions tapped directly on the streaming device
-        if (LocalCastServer.consumePendingFinishRequest() && !showEndscreen) {
-            openEndscreenForCastFinish()
-        }
-        LocalCastServer.consumePendingRating()?.let { wire ->
-            val chosen = VideoRating.fromWire(wire)
-            if (chosen != VideoRating.NONE) {
-                handleRatingSelected(chosen)
-            }
-        }
-        LocalCastServer.consumePendingNext()?.let { relPath ->
-            val target = suggestions.firstOrNull { it.relativePath == relPath }
-            if (target != null) {
-                playSuggestedItem(target)
-                return
-            }
-        }
-
         if (showEndscreen) return
         if (LocalCastServer.remoteEnded) {
-            openEndscreenForCastFinish()
+            CastForegroundService.handleFinish(this, forceImmediateWatched = false)
             return
         }
         val now = System.currentTimeMillis()
@@ -913,7 +999,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun stopCasting() {
         val resumePos = LocalCastServer.remotePosMs.takeIf { it >= 0L } ?: positionMs
-        LocalCastServer.stop()
+        CastForegroundService.stop(this)
         castActive = false
         castUrl = null
         castClientLabel = ""
@@ -921,6 +1007,7 @@ class PlayerActivity : ComponentActivity() {
         awaitingCastRating = false
         castLastSavedPosMs = -1L
         castLastReportSeq = -1
+        castLastStateRev = -1
         castLastTickWallMs = 0L
         showCastOverlay = false
         // Hand playback state back to local ExoPlayer (paused at current spot) so phone is ready if needed
@@ -984,9 +1071,24 @@ class PlayerActivity : ComponentActivity() {
         showCastOverlay = false
         pausedForSettings = false
         stopTempSpeed()
-        if (LocalCastServer.isRunning() && !LocalCastServer.remoteEnded) {
-            LocalCastServer.sendRemoteCommand("pause")
-            castRemotePaused = true
+        if (LocalCastServer.isRunning()) {
+            if (!LocalCastServer.remoteEnded) {
+                LocalCastServer.sendRemoteCommand("pause")
+                castRemotePaused = true
+            }
+            controller?.pause()
+            controller?.stop()
+            controller?.clearMediaItems()
+            val toastMsg = CastForegroundService.handleFinish(this, forceImmediateWatched = true)
+            currentRating = CastForegroundService.currentRating
+            awaitingCastRating = CastForegroundService.awaitingRating
+            castLastStateRev = CastForegroundService.stateRevision.get()
+            if (toastMsg != null) {
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+            }
+            showEndscreen = true
+            controlsVisible = false
+            return
         }
         controller?.pause()
         controller?.stop()
@@ -995,13 +1097,33 @@ class PlayerActivity : ComponentActivity() {
         val effectiveRating = if (currentRating != VideoRating.NONE) currentRating else VideoRating.NEUTRAL
         currentRating = effectiveRating
         awaitingCastRating = false
-        LocalCastServer.setRatingState(awaiting = false, ratingWire = effectiveRating.wireValue)
         completeWatchedWithRating(meta, effectiveRating)
         showEndscreen = true
         controlsVisible = false
     }
 
     private fun playSuggestedItem(nextItem: VideoItem) {
+        if (LocalCastServer.isRunning()) {
+            val nextMeta = CastForegroundService.switchToItem(this, nextItem) ?: return
+            activeMeta = nextMeta
+            showEndscreen = false
+            showCastOverlay = false
+            endPromptDismissed = false
+            controlsVisible = true
+            awaitingCastRating = false
+            currentRating = CastForegroundService.currentRating
+            suggestions = CastForegroundService.suggestions
+            positionMs = LocalCastServer.startPositionSec * 1000L
+            durationMs = nextItem.durationMs.takeIf { it > 0L } ?: VideoStore.getDurationMs(this, nextMeta.relativePath)
+            castRemotePaused = false
+            castLastSavedPosMs = -1L
+            castLastReportSeq = -1
+            castLastTickWallMs = System.currentTimeMillis()
+            castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_200L
+            castLastStateRev = CastForegroundService.stateRevision.get()
+            return
+        }
+
         // Only mark previous video watched/deleted if it wasn't awaiting an unsubmitted Cast rating
         if (!awaitingCastRating) {
             activeMeta?.let { prev ->
@@ -1030,33 +1152,7 @@ class PlayerActivity : ComponentActivity() {
         endPromptDismissed = false
         controlsVisible = true
         currentRating = VideoStore.getRating(this, nextMeta.relativePath)
-        if (LocalCastServer.isRunning()) {
-            val savedPos = VideoStore.getPositionMs(this, nextMeta.relativePath)
-            val savedDur = nextItem.durationMs.takeIf { it > 0L } ?: VideoStore.getDurationMs(this, nextMeta.relativePath)
-            val resumeStartMs = if (savedPos > 0L && (savedDur <= 0L || savedPos < savedDur - 3_000L)) {
-                (savedPos - 5_000L).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            positionMs = resumeStartMs
-            durationMs = savedDur
-            castRemotePaused = false
-            castLastSavedPosMs = -1L
-            castLastReportSeq = -1
-            castLastTickWallMs = 0L
-            castSeekIgnoreUntilMs = System.currentTimeMillis() + 2_200L
-            PlaybackService.currentMeta = nextMeta
-            LocalCastServer.updateMedia(
-                File(nextMeta.filePath),
-                nextMeta.title,
-                nextMeta.isAudio,
-                resumeStartMs / 1000L,
-                speed = currentSpeed,
-                forceReload = true,
-            )
-        } else {
-            controller?.let { startOrResumePlayback(it, nextMeta) }
-        }
+        controller?.let { startOrResumePlayback(it, nextMeta) }
     }
 
     private fun enterPipIfSupported() {
@@ -1390,6 +1486,15 @@ private fun PlayerScreen(
                                 else -> 0
                             }
                             val touchSlop = viewConfiguration.touchSlop
+                            // Ignore drags starting near system gesture edges (status bar / notifications /
+                            // Control Center pull-down at top, home/recents swipe-up at bottom, back at sides)
+                            // so pulling down to check the time never changes brightness or volume.
+                            val topEdgePx = maxOf(56.dp.toPx(), height * 0.12f)
+                            val bottomEdgePx = maxOf(48.dp.toPx(), height * 0.10f)
+                            val sideEdgePx = 28.dp.toPx()
+                            val startedInVerticalEdge = downPos.y < topEdgePx || downPos.y > height - bottomEdgePx
+                            val startedInSystemEdge = startedInVerticalEdge ||
+                                downPos.x < sideEdgePx || downPos.x > width - sideEdgePx
 
                             var mode = GestureMode.NONE
                             var startedTempSpeed = false
@@ -1401,7 +1506,7 @@ private fun PlayerScreen(
                             var holdCurrentIdx = holdBaseIdx
                             var holdJob: Job? = null
 
-                            if (latestHold2x && latestIsPlaying && latestZoom <= 1.05f) {
+                            if (!startedInSystemEdge && latestHold2x && latestIsPlaying && latestZoom <= 1.05f) {
                                 val initialIdx = if (isRightHalf) holdSteps.lastIndex else 0
                                 holdJob = scope.launch {
                                     delay(300L)
@@ -1481,7 +1586,7 @@ private fun PlayerScreen(
                                         holdJob?.cancel()
                                         mode = when {
                                             latestZoom > 1.05f && !latestIsAudio -> GestureMode.PAN
-                                            abs(dy) > abs(dx) * 1.1f -> {
+                                            !startedInSystemEdge && abs(dy) > abs(dx) * 1.1f -> {
                                                 swipeClearJob?.cancel()
                                                 if (isRightHalf) {
                                                     activeSwipeHud = "volume"
@@ -2139,6 +2244,7 @@ private fun PlayerScreen(
                     meta = meta,
                     currentRating = currentRating,
                     awaitingRating = awaitingCastRating,
+                    isCastMode = castActive,
                     suggestions = suggestions,
                     canReplay = File(meta.filePath).exists(),
                     isYouTubeVideo = VideoStore.extractYoutubeId(File(meta.filePath)) != null,
@@ -3286,6 +3392,32 @@ private fun CastOverlay(
                                 }
                             }
                         }
+
+                        val castCtx = LocalContext.current
+                        var batteryOptIgnored by remember {
+                            mutableStateOf(CastForegroundService.isIgnoringBatteryOptimizations(castCtx))
+                        }
+                        if (!batteryOptIgnored) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(MinimalColors.Surface)
+                                    .border(0.75.dp, MinimalColors.Hairline, RoundedCornerShape(9.dp))
+                                    .clickable {
+                                        CastForegroundService.openBatteryOptimizationSettings(castCtx)
+                                        batteryOptIgnored = CastForegroundService.isIgnoringBatteryOptimizations(castCtx)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    text = "Tipp für Hintergrund-Stream: Akku-Beschränkung für OfflineMedia deaktivieren",
+                                    color = MinimalColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                )
+                            }
+                        }
                     } else {
                         Text(
                             text = "Bitte verbinde das Handy mit dem WLAN, damit andere Geräte den Stream öffnen können.",
@@ -3400,6 +3532,7 @@ private fun EndscreenOverlay(
     meta: ActiveMediaMeta,
     currentRating: VideoRating,
     awaitingRating: Boolean = false,
+    isCastMode: Boolean = false,
     suggestions: List<VideoItem>,
     canReplay: Boolean,
     isYouTubeVideo: Boolean,
@@ -3409,16 +3542,22 @@ private fun EndscreenOverlay(
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var ratingCardDismissed by remember(meta.relativePath) { mutableStateOf(false) }
+    var ratingCardDismissed by remember(meta.relativePath) {
+        mutableStateOf(isCastMode && !awaitingRating && currentRating != VideoRating.NONE)
+    }
 
-    // If rated from the streaming device while Endscreen is open, dismiss the rating card smoothly
+    // If rated from the streaming device (or anywhere else) while Endscreen is open, dismiss the rating card smoothly
     var wasAwaiting by remember(meta.relativePath) { mutableStateOf(awaitingRating) }
-    LaunchedEffect(awaitingRating) {
-        if (wasAwaiting && !awaitingRating) {
-            delay(250L)
+    var lastObservedRating by remember(meta.relativePath) { mutableStateOf(currentRating) }
+    LaunchedEffect(awaitingRating, currentRating) {
+        val ratedNow = (wasAwaiting && !awaitingRating) ||
+            (currentRating != VideoRating.NONE && currentRating != lastObservedRating)
+        if (ratedNow && !ratingCardDismissed) {
+            delay(220L)
             ratingCardDismissed = true
         }
         wasAwaiting = awaitingRating
+        lastObservedRating = currentRating
     }
 
     BoxWithConstraints(
@@ -3470,8 +3609,17 @@ private fun EndscreenOverlay(
                             modifier = Modifier.size(13.dp)
                         )
                     }
+                    val pillLabel = when {
+                        awaitingRating -> "Bitte bewerten"
+                        currentRating != VideoRating.NONE -> {
+                            val base = if (meta.isAudio) "Gehört" else "Geschaut"
+                            "$base · ${currentRating.label}"
+                        }
+                        meta.isAudio -> "Gehört"
+                        else -> "Geschaut"
+                    }
                     Text(
-                        text = if (awaitingRating) "Bitte bewerten" else if (meta.isAudio) "Gehört" else "Geschaut",
+                        text = pillLabel,
                         color = if (awaitingRating) Color(0xFFF6C26B) else MinimalColors.TextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium

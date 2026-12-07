@@ -277,13 +277,21 @@ private fun OfflineMediaApp(
     // null = Laptop nicht erreichbar (aus, oder Handy nicht im Tailscale-Netz)
     var sync by remember { mutableStateOf<SyncInfo?>(null) }
 
-    // Background playback state for Mini Now-Playing bar
+    // Background playback & Cast state for Mini Now-Playing bar
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
-    var nowPlayingMeta by remember { mutableStateOf<ActiveMediaMeta?>(PlaybackService.currentMeta) }
+    var nowPlayingMeta by remember {
+        mutableStateOf<ActiveMediaMeta?>(
+            if (LocalCastServer.isRunning()) CastForegroundService.currentMeta ?: PlaybackService.currentMeta
+            else PlaybackService.currentMeta
+        )
+    }
     var isBgPlaying by remember { mutableStateOf(false) }
+    var isCastingBg by remember { mutableStateOf(LocalCastServer.isRunning()) }
+    var castBgLabel by remember { mutableStateOf(LocalCastServer.getClientLabel()) }
     var miniProgressFraction by remember { mutableFloatStateOf(0f) }
 
     fun dismissMiniPlayerIfWatched(targetRelativePath: String? = null) {
+        if (LocalCastServer.isRunning()) return
         val active = PlaybackService.currentMeta ?: nowPlayingMeta
         if (active == null) {
             nowPlayingMeta = null
@@ -305,6 +313,21 @@ private fun OfflineMediaApp(
 
     fun reload() {
         hasPermission = checkStoragePermission()
+        if (LocalCastServer.isRunning()) {
+            isCastingBg = true
+            castBgLabel = LocalCastServer.getClientLabel()
+            nowPlayingMeta = CastForegroundService.currentMeta ?: PlaybackService.currentMeta
+            isBgPlaying = !LocalCastServer.remotePaused && !CastForegroundService.ended
+            val dur = LocalCastServer.remoteDurMs
+            val pos = LocalCastServer.remotePosMs
+            if (dur > 0L && pos >= 0L) {
+                miniProgressFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
+            refreshTrigger++
+            return
+        }
+        isCastingBg = false
+        castBgLabel = ""
         val mc = mediaController
         val active = PlaybackService.currentMeta
         if (active == null ||
@@ -330,9 +353,27 @@ private fun OfflineMediaApp(
         refreshTrigger++
     }
 
-    // Keep Mini-Player live progress & auto-dismiss in sync
-    LaunchedEffect(nowPlayingMeta, mediaController) {
-        while (nowPlayingMeta != null) {
+    // Keep Mini-Player live progress & Cast state in sync
+    LaunchedEffect(nowPlayingMeta, isCastingBg, mediaController) {
+        while (nowPlayingMeta != null || isCastingBg) {
+            if (LocalCastServer.isRunning()) {
+                isCastingBg = true
+                castBgLabel = LocalCastServer.getClientLabel()
+                nowPlayingMeta = CastForegroundService.currentMeta ?: nowPlayingMeta
+                isBgPlaying = !LocalCastServer.remotePaused && !CastForegroundService.ended
+                val dur = LocalCastServer.remoteDurMs
+                val pos = LocalCastServer.remotePosMs
+                if (dur > 0L && pos >= 0L) {
+                    miniProgressFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
+                delay(1000L)
+                continue
+            } else if (isCastingBg) {
+                isCastingBg = false
+                castBgLabel = ""
+                reload()
+                break
+            }
             val mc = mediaController
             val active = PlaybackService.currentMeta
             if (active == null || VideoStore.isWatched(context, active.relativePath)) {
@@ -362,11 +403,13 @@ private fun OfflineMediaApp(
         val future = MediaController.Builder(context, token).buildAsync()
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (LocalCastServer.isRunning()) return
                 isBgPlaying = isPlaying
                 nowPlayingMeta = PlaybackService.currentMeta
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (LocalCastServer.isRunning()) return
                 nowPlayingMeta = if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     if (playbackState == Player.STATE_ENDED) reload()
                     null
@@ -383,11 +426,13 @@ private fun OfflineMediaApp(
             } ?: return@addListener
             mediaController = mc
             mc.addListener(listener)
-            isBgPlaying = mc.isPlaying
-            nowPlayingMeta = if (mc.mediaItemCount > 0 && mc.playbackState != Player.STATE_IDLE) {
-                PlaybackService.currentMeta
-            } else {
-                null
+            if (!LocalCastServer.isRunning()) {
+                isBgPlaying = mc.isPlaying
+                nowPlayingMeta = if (mc.mediaItemCount > 0 && mc.playbackState != Player.STATE_IDLE) {
+                    PlaybackService.currentMeta
+                } else {
+                    null
+                }
             }
         }, ContextCompat.getMainExecutor(context))
 
@@ -483,16 +528,34 @@ private fun OfflineMediaApp(
             Column {
                 val active = nowPlayingMeta
                 if (active != null) {
+                    val castSubtitle = if (isCastingBg) {
+                        when {
+                            CastForegroundService.ended -> "Stream fertig · Nächstes Video wählen"
+                            castBgLabel.isNotBlank() -> if (isBgPlaying) "Streamt auf $castBgLabel" else "Pausiert auf $castBgLabel"
+                            else -> "WLAN-Stream bereit"
+                        }
+                    } else null
                     MiniNowPlayingBar(
                         meta = active,
                         isPlaying = isBgPlaying,
                         progressFraction = miniProgressFraction,
+                        castStatusLabel = castSubtitle,
                         onOpen = onReopenActivePlayer,
                         onTogglePlay = {
-                            val mc = mediaController ?: return@MiniNowPlayingBar
-                            if (mc.isPlaying) mc.pause() else mc.play()
+                            if (LocalCastServer.isRunning()) {
+                                isBgPlaying = !isBgPlaying
+                                LocalCastServer.sendRemoteCommand("toggle")
+                            } else {
+                                val mc = mediaController ?: return@MiniNowPlayingBar
+                                if (mc.isPlaying) mc.pause() else mc.play()
+                            }
                         },
                         onClose = {
+                            if (LocalCastServer.isRunning()) {
+                                CastForegroundService.stop(context)
+                                isCastingBg = false
+                                castBgLabel = ""
+                            }
                             mediaController?.stop()
                             mediaController?.clearMediaItems()
                             PlaybackService.currentMeta = null
@@ -2483,6 +2546,7 @@ private fun MiniNowPlayingBar(
     meta: ActiveMediaMeta,
     isPlaying: Boolean,
     progressFraction: Float,
+    castStatusLabel: String? = null,
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onClose: () -> Unit,
@@ -2555,8 +2619,8 @@ private fun MiniNowPlayingBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isPlaying) "Läuft · ${meta.folder}" else "Pausiert · ${meta.folder}",
-                    color = TextSecondary,
+                    text = castStatusLabel ?: if (isPlaying) "Läuft · ${meta.folder}" else "Pausiert · ${meta.folder}",
+                    color = if (castStatusLabel != null) Color(0xFF86EFAC) else TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
