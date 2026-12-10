@@ -1,0 +1,398 @@
+package app.offlinemedia
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/**
+ * Manga-Radar: follows series via the public MangaUpdates database (newest chapter number only, no
+ * content) and reads them in a built-in browser that blocks ads/pop-ups and remembers the last page
+ * per series, so "Weiter" continues where you left off and the read chapter is tracked from the URL.
+ */
+class MangaRadarActivity : ComponentActivity() {
+
+    data class Series(
+        val id: Long,
+        val title: String,
+        val cover: String,
+        val latest: Double? = null,
+        val read: Double? = null,
+        val lastUrl: String? = null,
+        val checkedAt: Long = 0L,
+    ) {
+        val hasNew get() = latest != null && (read == null || latest > read)
+    }
+
+    private val prefs by lazy { getSharedPreferences("manga_radar", MODE_PRIVATE) }
+    private val series = mutableStateListOf<Series>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        series.addAll(load())
+        setContent { RadarScreen() }
+    }
+
+    // ---- storage ----------------------------------------------------------------------------
+    private fun load(): List<Series> = runCatching {
+        val arr = JSONArray(prefs.getString("series", "[]"))
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Series(
+                id = o.getLong("id"), title = o.optString("title"), cover = o.optString("cover"),
+                latest = o.optDouble("latest").takeUnless { it.isNaN() },
+                read = o.optDouble("read").takeUnless { it.isNaN() },
+                lastUrl = o.optString("lastUrl").ifBlank { null },
+                checkedAt = o.optLong("checkedAt"),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private fun save() {
+        val arr = JSONArray()
+        series.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("title", s.title); put("cover", s.cover)
+                s.latest?.let { put("latest", it) }; s.read?.let { put("read", it) }
+                s.lastUrl?.let { put("lastUrl", it) }; put("checkedAt", s.checkedAt)
+            })
+        }
+        prefs.edit().putString("series", arr.toString()).apply()
+    }
+
+    private fun update(id: Long, f: (Series) -> Series) {
+        val i = series.indexOfFirst { it.id == id }
+        if (i >= 0) { series[i] = f(series[i]); save() }
+    }
+
+    // ---- MangaUpdates -----------------------------------------------------------------------
+    private fun http(url: String, body: String? = null): JSONObject {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        c.setRequestProperty("Accept", "application/json")
+        if (body != null) {
+            c.requestMethod = "POST"; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        return c.inputStream.use { JSONObject(it.bufferedReader().readText()) }
+    }
+
+    private suspend fun searchSeries(q: String): List<Series> = withContext(Dispatchers.IO) {
+        val res = http(API + "/series/search", JSONObject().put("search", q).put("perpage", 25).toString())
+        val arr = res.optJSONArray("results") ?: JSONArray()
+        (0 until arr.length()).map { i ->
+            val r = arr.getJSONObject(i).getJSONObject("record")
+            val year = r.optString("year").takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            val type = r.optString("type").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+            Series(
+                id = r.getLong("series_id"),
+                title = r.optString("title") + year + type,
+                cover = r.optJSONObject("image")?.optJSONObject("url")?.optString("thumb") ?: "",
+            )
+        }
+    }
+
+    private suspend fun refreshAll(): Int = withContext(Dispatchers.IO) {
+        var failed = 0
+        for (s in series.toList()) {
+            runCatching { http("$API/series/${s.id}").optDouble("latest_chapter").takeUnless { it.isNaN() } }
+                .onSuccess { latest ->
+                    withContext(Dispatchers.Main) { update(s.id) { it.copy(latest = latest ?: it.latest, checkedAt = System.currentTimeMillis()) } }
+                }
+                .onFailure { failed++ }
+        }
+        failed
+    }
+
+    // ---- UI ---------------------------------------------------------------------------------
+    @Composable
+    private fun RadarScreen() {
+        var reading by remember { mutableStateOf<Series?>(null) }
+        var searching by remember { mutableStateOf(false) }
+        var edit by remember { mutableStateOf<Series?>(null) }
+        var refreshing by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+
+        fun refresh() {
+            if (refreshing || series.isEmpty()) return
+            refreshing = true
+            scope.launch {
+                val failed = refreshAll()
+                refreshing = false
+                if (failed > 0) Toast.makeText(this@MangaRadarActivity, "$failed Serien nicht erreichbar (offline?)", Toast.LENGTH_SHORT).show()
+            }
+        }
+        LaunchedEffect(Unit) {
+            val oldest = series.minOfOrNull { it.checkedAt } ?: Long.MAX_VALUE
+            if (System.currentTimeMillis() - oldest > 6 * 3600_000L) refresh()
+        }
+
+        val r = reading
+        when {
+            r != null -> Browser(r) { reading = null }
+            searching -> SearchScreen(onClose = { searching = false }) { s ->
+                if (series.none { it.id == s.id }) {
+                    series.add(0, s.copy(title = s.title.substringBefore(" (").substringBefore(" · ")))
+                    save(); refresh()
+                }
+                searching = false
+            }
+            else -> Column(Modifier.fillMaxSize().background(MinimalColors.Bg).statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { finish() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = MinimalColors.TextPrimary) }
+                    Text("Manga-Radar", color = MinimalColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { refresh() }) { Icon(Icons.Filled.Refresh, "Aktualisieren", tint = MinimalColors.TextPrimary) }
+                    IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Add, "Serie hinzufügen", tint = MinimalColors.TextPrimary) }
+                }
+                if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MinimalColors.TextPrimary, trackColor = MinimalColors.Hairline)
+                if (series.isEmpty()) {
+                    Text(
+                        "Noch keine Serien.\nMit + eine Serie suchen und hinzufügen.",
+                        color = MinimalColors.TextSecondary, fontSize = 15.sp, modifier = Modifier.padding(24.dp)
+                    )
+                }
+                val sorted = series.sortedWith(compareByDescending<Series> { it.hasNew }.thenBy { it.title.lowercase() })
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(sorted, key = { it.id }) { s -> SeriesRow(s, onOpen = { reading = s }, onLong = { edit = s }) }
+                }
+            }
+        }
+
+        edit?.let { s -> EditDialog(s, onDismiss = { edit = null }) }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable
+    private fun SeriesRow(s: Series, onOpen: () -> Unit, onLong: () -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = onLong).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = s.cover.ifBlank { null }, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.size(48.dp, 68.dp).clip(RoundedCornerShape(6.dp)).background(MinimalColors.SurfaceElevated)
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(s.title, color = MinimalColors.TextPrimary, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val readTxt = s.read?.let { "gelesen bis ${fmt(it)}" } ?: "noch nicht gelesen"
+                val newTxt = s.latest?.let { " · neuestes: ${fmt(it)}" } ?: ""
+                Text(readTxt + newTxt, color = MinimalColors.TextSecondary, fontSize = 13.sp)
+                if (s.lastUrl == null) Text("Tippen, um eine Lese-Seite zu suchen", color = MinimalColors.TextMuted, fontSize = 12.sp)
+            }
+            if (s.hasNew) Box(Modifier.size(10.dp).clip(CircleShape).background(MinimalColors.ProgressRed))
+        }
+    }
+
+    @Composable
+    private fun EditDialog(s: Series, onDismiss: () -> Unit) {
+        var chapter by remember { mutableStateOf(s.read?.let { fmt(it) } ?: "") }
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(s.title) },
+            text = {
+                Column {
+                    OutlinedTextField(chapter, { chapter = it }, label = { Text("Gelesen bis Kapitel") }, singleLine = true)
+                    TextButton(onClick = { update(s.id) { it.copy(lastUrl = null) }; onDismiss() }) { Text("Lese-Seite vergessen") }
+                    TextButton(onClick = { series.removeAll { it.id == s.id }; save(); onDismiss() }) {
+                        Text("Serie entfernen", color = MinimalColors.ProgressRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { update(s.id) { it.copy(read = chapter.replace(',', '.').toDoubleOrNull()) }; onDismiss() }) { Text("Speichern") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+        )
+    }
+
+    @Composable
+    private fun SearchScreen(onClose: () -> Unit, onPick: (Series) -> Unit) {
+        var q by remember { mutableStateOf("") }
+        var results by remember { mutableStateOf<List<Series>>(emptyList()) }
+        var busy by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        BackHandler { onClose() }
+        Column(Modifier.fillMaxSize().background(MinimalColors.Bg).statusBarsPadding().navigationBarsPadding()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
+                IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = MinimalColors.TextPrimary) }
+                OutlinedTextField(q, { q = it }, placeholder = { Text("Serie suchen …") }, singleLine = true, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    if (q.isBlank()) return@TextButton
+                    busy = true
+                    scope.launch {
+                        results = runCatching { searchSeries(q.trim()) }.getOrElse {
+                            Toast.makeText(this@MangaRadarActivity, "Suche fehlgeschlagen (offline?)", Toast.LENGTH_SHORT).show(); emptyList()
+                        }
+                        busy = false
+                    }
+                }) { Text("Suchen", color = MinimalColors.TextPrimary) }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MinimalColors.TextPrimary, trackColor = MinimalColors.Hairline)
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(results, key = { it.id }) { s -> SeriesRow(s, onOpen = { onPick(s) }, onLong = { onPick(s) }) }
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Composable
+    private fun Browser(start: Series, onClose: () -> Unit) {
+        var web by remember { mutableStateOf<WebView?>(null) }
+        var loading by remember { mutableStateOf(true) }
+        val live = series.firstOrNull { it.id == start.id } ?: start
+        BackHandler { web?.takeIf { it.canGoBack() }?.goBack() ?: onClose() }
+        Column(Modifier.fillMaxSize().background(MinimalColors.Bg).statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().background(MinimalColors.Bar), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Schließen", tint = MinimalColors.TextPrimary) }
+                Text(live.title, color = MinimalColors.TextPrimary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(
+                    live.read?.let { "Kap. ${fmt(it)}" } ?: "", color = MinimalColors.TextSecondary, fontSize = 13.sp,
+                    modifier = Modifier.padding(end = 14.dp)
+                )
+            }
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MinimalColors.TextPrimary, trackColor = Color.Transparent)
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true // most reader sites load their pages with JS
+                        settings.domStorageEnabled = true
+                        settings.setSupportMultipleWindows(false) // window.open pop-ups go nowhere
+                        settings.javaScriptCanOpenWindowsAutomatically = false
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                                if (isAd(req.url)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+
+                            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                                val u = req.url
+                                if (u.scheme != "http" && u.scheme != "https") return true // intent:// & app links from ads
+                                if (isAd(u)) return true
+                                // Redirect ads swap the whole page for another site without a tap: block those.
+                                val cur = view.url?.let { Uri.parse(it).host }
+                                return !req.hasGesture() && cur != null && site(cur) != site(u.host ?: "")
+                            }
+
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { loading = true }
+                            override fun onPageFinished(view: WebView, url: String) { loading = false }
+
+                            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                                if (url.startsWith("http") && !url.contains("duckduckgo.com")) {
+                                    val ch = chapterOf(url)
+                                    update(start.id) { s -> s.copy(lastUrl = url, read = ch?.let { maxOf(it, s.read ?: 0.0) } ?: s.read) }
+                                }
+                            }
+                        }
+                        val first = start.lastUrl ?: "https://duckduckgo.com/?q=" + URLEncoder.encode(start.title, "UTF-8")
+                        loadUrl(first)
+                        web = this
+                    }
+                },
+                onRelease = { it.destroy() },
+            )
+        }
+    }
+
+    companion object {
+        private const val API = "https://api.mangaupdates.com/v1"
+
+        // ponytail: small hand-picked list of ad/pop-under networks, plus pop-up & redirect blocking above;
+        // extend it when a site still shows ads.
+        private val AD_HOSTS = listOf(
+            "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "googletagmanager.com",
+            "google-analytics.com", "amazon-adsystem.com", "adnxs.com", "taboola.com", "outbrain.com", "criteo.com",
+            "popads.net", "popcash.net", "propellerads.com", "propellerclick.com", "exoclick.com", "exosrv.com",
+            "juicyads.com", "trafficjunky.net", "adsterra.com", "adsterratech.com", "hilltopads.net", "a-ads.com",
+            "mgid.com", "revcontent.com", "clickadu.com", "onclickads.net", "onclckmn.com", "adcash.com",
+            "monetag.com", "richpush.co", "pushnami.com", "highperformanceformat.com", "profitablecpmrate.com",
+            "effectivegatecpm.com", "realsrv.com", "magsrv.com", "tsyndicate.com", "dtscout.com", "yandex.ru",
+            "histats.com", "disqusads.com", "ad-maven.com", "bidgear.com", "galaksion.com", "admaven.com",
+        )
+
+        fun isAd(u: Uri): Boolean {
+            val h = u.host?.lowercase() ?: return false
+            return AD_HOSTS.any { h == it || h.endsWith(".$it") }
+        }
+
+        /** "img.site.com" → "site.com" (good enough to tell "same site" from "redirect to another site"). */
+        fun site(host: String): String = host.lowercase().split('.').takeLast(2).joinToString(".")
+
+        private val CHAPTER = Regex("""(?i)(?<![a-z])(?:chapter|chap|kapitel|episode|ep|ch|c)[\s\-_/.]*(\d+(?:[.\-]\d+)?)(?!\d)""")
+
+        /** Chapter number from a reader URL: …/solo-leveling/chapter-112 → 112.0, …/ch-45.5 → 45.5 */
+        fun chapterOf(url: String): Double? {
+            val path = Uri.parse(url).path ?: url
+            return CHAPTER.findAll(path).lastOrNull()?.groupValues?.get(1)?.replace('-', '.')?.toDoubleOrNull()
+        }
+
+        fun fmt(d: Double): String = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+    }
+}
