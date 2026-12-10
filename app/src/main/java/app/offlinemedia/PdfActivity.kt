@@ -1,6 +1,7 @@
 package app.offlinemedia
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.Bundle
@@ -71,15 +72,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 
 /**
  * Built-in PDF viewer on Android's own PdfRenderer: continuous vertical pages, pinch zoom,
  * night mode (inverted), remembered page. On Android 15+ a "Text" mode reflows the page text
  * so it reads like an e-book (extracted lazily, page by page).
+ * Also reads comics/manhwa (.cbz = zip of images): same vertical list, no gaps, no inversion.
  */
 class PdfActivity : ComponentActivity() {
     private lateinit var fd: ParcelFileDescriptor
     private lateinit var renderer: PdfRenderer
+    private var zip: ZipFile? = null
+    private var images: List<ZipEntry> = emptyList()
+    private val comic get() = zip != null
     private val lock = Mutex() // PdfRenderer allows only one open page at a time
     private val prefs by lazy { getSharedPreferences("offlinemedia_reader", MODE_PRIVATE) }
     private val canExtractText = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
@@ -90,13 +97,18 @@ class PdfActivity : ComponentActivity() {
         val key = intent.getStringExtra(ReaderActivity.EXTRA_KEY) ?: path
         val title = intent.getStringExtra(ReaderActivity.EXTRA_TITLE) ?: ""
         try {
-            fd = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
-            renderer = PdfRenderer(fd)
+            if (path.endsWith(".cbz", ignoreCase = true)) {
+                val z = ZipFile(path).also { zip = it }
+                images = comicPages(z)
+            } else {
+                fd = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+                renderer = PdfRenderer(fd)
+            }
         } catch (_: Exception) {
-            Toast.makeText(this, "PDF konnte nicht geöffnet werden", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Datei konnte nicht geöffnet werden", Toast.LENGTH_SHORT).show()
             return finish()
         }
-        val pageCount = renderer.pageCount
+        val pageCount = if (comic) images.size else renderer.pageCount
         if (pageCount == 0) return finish()
         val start = prefs.getInt("pdf_$key", 0).coerceIn(0, pageCount - 1)
         setContent { PdfScreen(title, key, pageCount, start) }
@@ -106,9 +118,11 @@ class PdfActivity : ComponentActivity() {
         super.onDestroy()
         if (::renderer.isInitialized) runCatching { renderer.close() }
         if (::fd.isInitialized) runCatching { fd.close() }
+        zip?.let { runCatching { it.close() } }
     }
 
     private suspend fun renderPage(index: Int, widthPx: Int): Pair<Bitmap, Float> = withContext(Dispatchers.IO) {
+        zip?.let { z -> return@withContext lock.withLock { decodeComicPage(z, images[index], widthPx) } }
         lock.withLock {
             val page = renderer.openPage(index)
             try {
@@ -143,7 +157,7 @@ class PdfActivity : ComponentActivity() {
         var offsetX by remember { mutableFloatStateOf(0f) }
         var bars by remember { mutableStateOf(false) }
         var night by remember { mutableStateOf(prefs.getBoolean("pdfNight", true)) }
-        var textMode by remember { mutableStateOf(canExtractText && prefs.getBoolean("pdfText_$key", false)) }
+        var textMode by remember { mutableStateOf(!comic && canExtractText && prefs.getBoolean("pdfText_$key", false)) }
         var dragPage by remember { mutableStateOf<Float?>(null) }
         val ratios = remember { mutableStateMapOf<Int, Float>() }
         val fontSp = prefs.getInt("font", 19)
@@ -163,7 +177,7 @@ class PdfActivity : ComponentActivity() {
 
             LazyColumn(
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(if (textMode) 0.dp else 6.dp),
+                verticalArrangement = Arrangement.spacedBy(if (textMode || comic) 0.dp else 6.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
@@ -217,7 +231,7 @@ class PdfActivity : ComponentActivity() {
                         title, color = MinimalColors.TextPrimary, fontSize = 15.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                     )
-                    if (canExtractText) {
+                    if (canExtractText && !comic) {
                         TextButton(onClick = {
                             textMode = !textMode
                             scale = 1f; offsetX = 0f
@@ -271,11 +285,11 @@ class PdfActivity : ComponentActivity() {
             bmp = b.asImageBitmap()
         }
         val ratio = ratios[index] ?: ratios.values.firstOrNull() ?: 1.414f
-        Box(Modifier.fillMaxWidth().aspectRatio(1f / ratio).background(if (night) Color(0xFF1A1A1D) else Color.White)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f / ratio).background(if (night || comic) Color(0xFF1A1A1D) else Color.White)) {
             bmp?.let {
                 Image(
                     it, contentDescription = null, contentScale = ContentScale.FillWidth,
-                    colorFilter = if (night) INVERT else null, modifier = Modifier.fillMaxSize()
+                    colorFilter = if (night && !comic) INVERT else null, modifier = Modifier.fillMaxSize()
                 )
             }
         }
@@ -315,6 +329,26 @@ class PdfActivity : ComponentActivity() {
                 )
             )
         )
+
+        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif")
+
+        /** Image entries of a .cbz in reading order (natural sort: 2.jpg before 10.jpg). */
+        fun comicPages(zip: ZipFile): List<ZipEntry> = zip.entries().toList()
+            .filter { !it.isDirectory && it.name.substringAfterLast('.').lowercase() in IMAGE_EXTS && !it.name.contains("__MACOSX") }
+            .sortedBy { e -> e.name.lowercase().replace(Regex("\\d+")) { it.value.padStart(10, '0') } }
+
+        /** Decodes one comic page, downsampled to about [widthPx] (never upscaled; FillWidth scales it). */
+        fun decodeComicPage(zip: ZipFile, entry: ZipEntry, widthPx: Int): Pair<Bitmap, Float> {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            zip.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= widthPx) sample *= 2
+            // ponytail: RGB_565 halves memory for very tall webtoon strips; switch to ARGB_8888 if banding shows
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+            val bmp = zip.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, opts) }
+                ?: Bitmap.createBitmap(1, 1, Bitmap.Config.RGB_565)
+            return bmp to bmp.height.toFloat() / bmp.width.coerceAtLeast(1)
+        }
 
         /** Turns PDF line-by-line text into flowing paragraphs (joins wrapped lines, removes hyphenation). */
         fun reflow(raw: String): String {
