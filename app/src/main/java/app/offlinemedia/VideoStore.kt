@@ -681,6 +681,9 @@ object VideoStore {
                             } else {
                                 fallbackFolder
                             }
+                        } else if (rootPath == YOUTUBE_ROOT_PATH) {
+                            // Top-level folder: Studyflix/Genetik/x.mp4 belongs to "Studyflix", not "Genetik".
+                            relParts[0]
                         } else {
                             f.parentFile?.name ?: fallbackFolder
                         }

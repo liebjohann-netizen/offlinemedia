@@ -1972,6 +1972,13 @@ private fun BooksPane(
                     )
                 }
             }
+            item {
+                CategoryChip(
+                    label = "Manga-Radar",
+                    selected = false,
+                    onClick = { context.startActivity(android.content.Intent(context, MangaRadarActivity::class.java)) }
+                )
+            }
             items(genreCounts, key = { it.key }) { (genre, count) ->
                 CategoryChip(
                     label = "$genre ($count)",

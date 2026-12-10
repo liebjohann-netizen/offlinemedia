@@ -146,8 +146,8 @@ object BookStore {
                         val metaEntry = metaMap[rel]
                         val genre = when {
                             metaEntry != null && metaEntry.genre.isNotBlank() -> metaEntry.genre
+                            root.name.equals("Mangas", ignoreCase = true) -> "Mangas" // also Mihon's local/ & downloads/
                             parts.size >= 2 -> parts[0]
-                            root.name.equals("Mangas", ignoreCase = true) -> "Mangas"
                             else -> "Bücher"
                         }
                         val lang = metaEntry?.lang?.lowercase() ?: ""
@@ -293,6 +293,19 @@ object BookStore {
                 null
             }
         }
+        if (bookFile.extension.equals("cbz", ignoreCase = true)) {
+            return try {
+                ZipFile(bookFile).use { zip ->
+                    val first = PdfActivity.comicPages(zip).firstOrNull() ?: error("no pages")
+                    val (bmp, _) = PdfActivity.decodeComicPage(zip, first, 240)
+                    cached.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+                }
+                cached
+            } catch (_: Exception) {
+                runCatching { noCoverMarker.createNewFile() }
+                null
+            }
+        }
         if (!bookFile.extension.equals("epub", ignoreCase = true)) return null
 
         return try {
@@ -327,7 +340,7 @@ object BookStore {
         markOpened(context, book.relativePath)
         val viewer = when (book.extension.lowercase()) {
             "epub" -> ReaderActivity::class.java
-            "pdf" -> PdfActivity::class.java
+            "pdf", "cbz" -> PdfActivity::class.java
             else -> null
         }
         if (viewer != null) {
