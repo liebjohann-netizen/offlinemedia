@@ -217,6 +217,12 @@ class MangaRadarActivity : ComponentActivity() {
         }
     }
 
+    /** Website the publishing group lists on MangaUpdates (official publisher or translation group). */
+    private suspend fun groupSite(groupId: Long?): String? = groupId?.let { id ->
+        runCatching { withContext(Dispatchers.IO) { http("$API/groups/$id").optJSONObject("social")?.optString("site") } }
+            .getOrNull()?.takeIf { it.startsWith("http") }
+    }
+
     private fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()) ?: emptySet()
 
     /** Chapter count & status text for the info page. */
@@ -316,7 +322,11 @@ class MangaRadarActivity : ComponentActivity() {
                 }
                 val sorted = series.sortedWith(compareByDescending<Series> { it.hasNew }.thenBy { it.title.lowercase() })
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(sorted, key = { it.id }) { s -> SeriesRow(s, onOpen = { reading = s }, onLong = { edit = s }) }
+                    items(sorted, key = { it.id }) { s -> SeriesRow(s, onOpen = {
+                        // First visit: start on the publishing group's own site instead of a web search.
+                        if (s.lastUrl != null || s.groupId == null) reading = s
+                        else scope.launch { reading = s.copy(lastUrl = groupSite(s.groupId)) }
+                    }, onLong = { edit = s }) }
                 }
             }
         }
@@ -344,7 +354,7 @@ class MangaRadarActivity : ComponentActivity() {
                 val newTxt = s.latest?.let { " · neuestes Release: ${fmt(it)}" } ?: ""
                 Text(readTxt + newTxt, color = MinimalColors.TextSecondary, fontSize = 13.sp)
                 s.release?.let { Text("neu: $it", color = MinimalColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                if (s.lastUrl == null) Text("Tippen, um eine Lese-Seite zu suchen", color = MinimalColors.TextMuted, fontSize = 12.sp)
+                if (s.lastUrl == null) Text(if (s.groupId != null) "Tippen öffnet die Seite von ${s.groupName}" else "Tippen, um eine Lese-Seite zu suchen", color = MinimalColors.TextMuted, fontSize = 12.sp)
             }
             if (s.hasNew) Box(Modifier.size(10.dp).clip(CircleShape).background(MinimalColors.ProgressRed))
         }
@@ -363,9 +373,7 @@ class MangaRadarActivity : ComponentActivity() {
                     s.release?.let { Text("Neuestes Release: $it", fontSize = 13.sp, color = MinimalColors.TextSecondary, modifier = Modifier.padding(top = 8.dp)) }
                     if (s.groupId != null) TextButton(onClick = {
                         scope.launch {
-                            val site = runCatching {
-                                withContext(Dispatchers.IO) { http("$API/groups/${s.groupId}").optJSONObject("social")?.optString("site") }
-                            }.getOrNull()?.takeIf { it.startsWith("http") }
+                            val site = groupSite(s.groupId)
                             if (site != null) onOpenUrl(site)
                             else Toast.makeText(this@MangaRadarActivity, "${s.groupName ?: "Die Gruppe"} hat keine Website hinterlegt", Toast.LENGTH_SHORT).show()
                         }
