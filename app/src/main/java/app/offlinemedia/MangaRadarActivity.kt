@@ -97,6 +97,9 @@ class MangaRadarActivity : ComponentActivity() {
         val lastUrl: String? = null,
         val checkedAt: Long = 0L,
         val seen: Double? = null, // newest release number when the series was last opened
+        val release: String? = null, // "Kap. 235 · LINE Webtoon · 24.02.2025"
+        val groupId: Long? = null, // who published the newest release (MangaUpdates group)
+        val groupName: String? = null,
     ) {
         // Not "latest > read": reader sites and MangaUpdates often number differently (e.g. per season).
         val hasNew get() = latest != null && latest != seen
@@ -132,6 +135,9 @@ class MangaRadarActivity : ComponentActivity() {
                 lastUrl = o.optString("lastUrl").ifBlank { null },
                 checkedAt = o.optLong("checkedAt"),
                 seen = o.optDouble("seen").takeUnless { it.isNaN() },
+                release = o.optString("release").ifBlank { null },
+                groupId = o.optLong("groupId").takeIf { it != 0L },
+                groupName = o.optString("groupName").ifBlank { null },
             )
         }
     }.getOrDefault(emptyList())
@@ -144,6 +150,7 @@ class MangaRadarActivity : ComponentActivity() {
                 s.latest?.let { put("latest", it) }; s.read?.let { put("read", it) }
                 s.lastUrl?.let { put("lastUrl", it) }; put("checkedAt", s.checkedAt)
                 s.seen?.let { put("seen", it) }
+                s.release?.let { put("release", it) }; s.groupId?.let { put("groupId", it) }; s.groupName?.let { put("groupName", it) }
             })
         }
         prefs.edit().putString("series", arr.toString()).apply()
@@ -236,6 +243,18 @@ class MangaRadarActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { update(s.id) { it.copy(latest = latest ?: it.latest, checkedAt = System.currentTimeMillis()) } }
                 }
                 .onFailure { failed++ }
+            // Newest release & who published it, so you know where the new chapter is.
+            runCatching {
+                val rel = http(API + "/releases/search", JSONObject().put("search", s.id.toString()).put("search_type", "series")
+                    .put("orderby", "date").put("asc", "desc").put("perpage", 1).toString())
+                    .optJSONArray("results")?.optJSONObject(0)?.optJSONObject("record") ?: return@runCatching
+                val g = rel.optJSONArray("groups")?.optJSONObject(0)
+                val date = rel.optString("release_date").split("-").reversed().joinToString(".")
+                val text = listOf("Kap. " + rel.optString("chapter"), g?.optString("name").orEmpty(), date).filter { it.isNotBlank() }.joinToString(" · ")
+                withContext(Dispatchers.Main) {
+                    update(s.id) { it.copy(release = text, groupId = g?.optLong("group_id")?.takeIf { id -> id != 0L }, groupName = g?.optString("name")) }
+                }
+            }
         }
         failed
     }
@@ -302,7 +321,9 @@ class MangaRadarActivity : ComponentActivity() {
             }
         }
 
-        edit?.let { s -> EditDialog(s, onDismiss = { edit = null }) }
+        edit?.let { s ->
+            EditDialog(s, onDismiss = { edit = null }, onOpenUrl = { url -> edit = null; reading = s.copy(lastUrl = url) })
+        }
     }
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -322,6 +343,7 @@ class MangaRadarActivity : ComponentActivity() {
                 val readTxt = s.read?.let { "gelesen bis ${fmt(it)}" } ?: "noch nicht gelesen"
                 val newTxt = s.latest?.let { " · neuestes Release: ${fmt(it)}" } ?: ""
                 Text(readTxt + newTxt, color = MinimalColors.TextSecondary, fontSize = 13.sp)
+                s.release?.let { Text("neu: $it", color = MinimalColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 if (s.lastUrl == null) Text("Tippen, um eine Lese-Seite zu suchen", color = MinimalColors.TextMuted, fontSize = 12.sp)
             }
             if (s.hasNew) Box(Modifier.size(10.dp).clip(CircleShape).background(MinimalColors.ProgressRed))
@@ -329,7 +351,8 @@ class MangaRadarActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun EditDialog(s: Series, onDismiss: () -> Unit) {
+    private fun EditDialog(s: Series, onDismiss: () -> Unit, onOpenUrl: (String) -> Unit) {
+        val scope = rememberCoroutineScope()
         var chapter by remember { mutableStateOf(s.read?.let { fmt(it) } ?: "") }
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -337,6 +360,16 @@ class MangaRadarActivity : ComponentActivity() {
             text = {
                 Column {
                     OutlinedTextField(chapter, { chapter = it }, label = { Text("Gelesen bis Kapitel") }, singleLine = true)
+                    s.release?.let { Text("Neuestes Release: $it", fontSize = 13.sp, color = MinimalColors.TextSecondary, modifier = Modifier.padding(top = 8.dp)) }
+                    if (s.groupId != null) TextButton(onClick = {
+                        scope.launch {
+                            val site = runCatching {
+                                withContext(Dispatchers.IO) { http("$API/groups/${s.groupId}").optJSONObject("social")?.optString("site") }
+                            }.getOrNull()?.takeIf { it.startsWith("http") }
+                            if (site != null) onOpenUrl(site)
+                            else Toast.makeText(this@MangaRadarActivity, "${s.groupName ?: "Die Gruppe"} hat keine Website hinterlegt", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("Zur Seite von ${s.groupName ?: "der Gruppe"} wechseln") }
                     TextButton(onClick = { update(s.id) { it.copy(lastUrl = null) }; onDismiss() }) { Text("Lese-Seite vergessen") }
                     TextButton(onClick = { series.removeAll { it.id == s.id }; save(); onDismiss() }) {
                         Text("Serie entfernen", color = MinimalColors.ProgressRed)
