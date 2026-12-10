@@ -184,16 +184,16 @@ class MangaRadarActivity : ComponentActivity() {
 
     data class Pick(val s: Series, val year: String, val rating: Double, val desc: String)
 
-    /** Best-rated Fantasy-Action manhwa (MangaUpdates Bayesian rating), cached for a day. */
-    private suspend fun topPicks(): List<Pick> = withContext(Dispatchers.IO) {
-        val cached = prefs.getString("top", null)
-        val fresh = System.currentTimeMillis() - prefs.getLong("topAt", 0L) < 24 * 3600_000L
+    /** Best-rated Fantasy-Action series of a type (Manhwa / Manga / Novel), cached for a day. */
+    private suspend fun topPicks(type: String): List<Pick> = withContext(Dispatchers.IO) {
+        val cached = prefs.getString("top_$type", null)
+        val fresh = System.currentTimeMillis() - prefs.getLong("topAt_$type", 0L) < 24 * 3600_000L
         val json = if (cached != null && fresh) JSONObject(cached) else http(
             API + "/series/search",
-            JSONObject().put("type", JSONArray().put("Manhwa"))
+            JSONObject().put("type", JSONArray().put(type))
                 .put("genre", JSONArray().put("Action").put("Fantasy"))
                 .put("orderby", "rating").put("perpage", 100).toString()
-        ).also { prefs.edit().putString("top", it.toString()).putLong("topAt", System.currentTimeMillis()).apply() }
+        ).also { prefs.edit().putString("top_$type", it.toString()).putLong("topAt_$type", System.currentTimeMillis()).apply() }
         val arr = json.optJSONArray("results") ?: JSONArray()
         (0 until arr.length()).map { i ->
             val r = arr.getJSONObject(i).getJSONObject("record")
@@ -382,6 +382,7 @@ class MangaRadarActivity : ComponentActivity() {
     @Composable
     private fun DiscoverScreen(onClose: () -> Unit, onFollow: (Series) -> Unit) {
         var picks by remember { mutableStateOf<List<Pick>?>(null) }
+        var type by remember { mutableStateOf(prefs.getString("discoverType", "Manhwa") ?: "Manhwa") }
         var hide by remember { mutableStateOf(hidden()) }
         var info by remember { mutableStateOf<Pick?>(null) }
         fun hideIt(p: Pick, done: Boolean) {
@@ -395,8 +396,10 @@ class MangaRadarActivity : ComponentActivity() {
             return
         }
         BackHandler { onClose() }
-        LaunchedEffect(Unit) {
-            picks = runCatching { topPicks() }.getOrElse {
+        LaunchedEffect(type) {
+            picks = null
+            prefs.edit().putString("discoverType", type).apply()
+            picks = runCatching { topPicks(type) }.getOrElse {
                 Toast.makeText(this@MangaRadarActivity, "Liste nicht ladbar (offline?)", Toast.LENGTH_SHORT).show(); emptyList()
             }
         }
@@ -404,8 +407,20 @@ class MangaRadarActivity : ComponentActivity() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = MinimalColors.TextPrimary) }
                 Column {
-                    Text("Top Fantasy-Action-Manhwa", color = MinimalColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Top Fantasy-Action", color = MinimalColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text("Antippen = Infos · + folgen · ✕ ausblenden", color = MinimalColors.TextSecondary, fontSize = 12.sp)
+                }
+            }
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Manhwa" to "Manhwa", "Manga" to "Manga", "Novel" to "Web-/Light-Novels").forEach { (key, label) ->
+                    val on = type == key
+                    Text(
+                        label, fontSize = 13.sp,
+                        color = if (on) MinimalColors.PillActiveFg else MinimalColors.TextSecondary,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(if (on) MinimalColors.PillActiveBg else MinimalColors.SurfaceElevated)
+                            .clickable { type = key }.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
                 }
             }
             val list = picks
