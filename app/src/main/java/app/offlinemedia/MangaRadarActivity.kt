@@ -96,8 +96,10 @@ class MangaRadarActivity : ComponentActivity() {
         val read: Double? = null,
         val lastUrl: String? = null,
         val checkedAt: Long = 0L,
+        val seen: Double? = null, // newest release number when the series was last opened
     ) {
-        val hasNew get() = latest != null && (read == null || latest > read)
+        // Not "latest > read": reader sites and MangaUpdates often number differently (e.g. per season).
+        val hasNew get() = latest != null && latest != seen
     }
 
     private val prefs by lazy { getSharedPreferences("manga_radar", MODE_PRIVATE) }
@@ -129,6 +131,7 @@ class MangaRadarActivity : ComponentActivity() {
                 read = o.optDouble("read").takeUnless { it.isNaN() },
                 lastUrl = o.optString("lastUrl").ifBlank { null },
                 checkedAt = o.optLong("checkedAt"),
+                seen = o.optDouble("seen").takeUnless { it.isNaN() },
             )
         }
     }.getOrDefault(emptyList())
@@ -140,6 +143,7 @@ class MangaRadarActivity : ComponentActivity() {
                 put("id", s.id); put("title", s.title); put("cover", s.cover)
                 s.latest?.let { put("latest", it) }; s.read?.let { put("read", it) }
                 s.lastUrl?.let { put("lastUrl", it) }; put("checkedAt", s.checkedAt)
+                s.seen?.let { put("seen", it) }
             })
         }
         prefs.edit().putString("series", arr.toString()).apply()
@@ -209,11 +213,19 @@ class MangaRadarActivity : ComponentActivity() {
     private fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()) ?: emptySet()
 
     /** Chapter count & status text for the info page. */
-    private suspend fun details(id: Long): Pair<Double?, String> = withContext(Dispatchers.IO) {
+    private suspend fun details(id: Long): Pair<String, String> = withContext(Dispatchers.IO) {
         val d = http("$API/series/$id")
-        val status = d.optString("status").replace(Regex("\\s+"), " ").trim()
+        val status = d.optString("status").replace(Regex("[*\\\\]"), "").replace(Regex("\\s+"), " ").trim()
+        // "652 Chapters (Ongoing) … S3: 235 Chapters" → total is the first count; latest_chapter can be per-season
+        val total = Regex("(\\d+)\\s+Chapters?", RegexOption.IGNORE_CASE).find(status)?.groupValues?.get(1)
+        val latest = d.optDouble("latest_chapter").takeUnless { it.isNaN() }
+        val count = when {
+            total != null -> "$total Kapitel" + (latest?.let { " · neuestes Release: ${fmt(it)}" } ?: "")
+            latest != null -> "neuestes Release: Kapitel ${fmt(latest)}"
+            else -> "Kapitelzahl unbekannt"
+        }
         val genres = d.optJSONArray("genres")?.let { a -> (0 until a.length()).joinToString(", ") { a.getJSONObject(it).optString("genre") } } ?: ""
-        d.optDouble("latest_chapter").takeUnless { it.isNaN() } to listOf(status, genres).filter { it.isNotBlank() }.joinToString("\n\n")
+        count to listOf(status, genres).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 
     private suspend fun refreshAll(): Int = withContext(Dispatchers.IO) {
@@ -254,7 +266,10 @@ class MangaRadarActivity : ComponentActivity() {
 
         val r = reading
         when {
-            r != null -> Browser(r) { reading = null }
+            r != null -> {
+                LaunchedEffect(r.id) { update(r.id) { it.copy(seen = it.latest) } }
+                Browser(r) { reading = null }
+            }
             searching -> SearchScreen(onClose = { searching = false }) { s ->
                 if (series.none { it.id == s.id }) {
                     series.add(0, s.copy(title = s.title.substringBefore(" (").substringBefore(" · ")))
@@ -305,7 +320,7 @@ class MangaRadarActivity : ComponentActivity() {
             Column(Modifier.weight(1f)) {
                 Text(s.title, color = MinimalColors.TextPrimary, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val readTxt = s.read?.let { "gelesen bis ${fmt(it)}" } ?: "noch nicht gelesen"
-                val newTxt = s.latest?.let { " · neuestes: ${fmt(it)}" } ?: ""
+                val newTxt = s.latest?.let { " · neuestes Release: ${fmt(it)}" } ?: ""
                 Text(readTxt + newTxt, color = MinimalColors.TextSecondary, fontSize = 13.sp)
                 if (s.lastUrl == null) Text("Tippen, um eine Lese-Seite zu suchen", color = MinimalColors.TextMuted, fontSize = 12.sp)
             }
@@ -425,7 +440,7 @@ class MangaRadarActivity : ComponentActivity() {
 
     @Composable
     private fun InfoScreen(p: Pick, following: Boolean, onClose: () -> Unit, onFollow: () -> Unit, onDone: () -> Unit, onNope: () -> Unit) {
-        var chapters by remember { mutableStateOf<Double?>(null) }
+        var chapters by remember { mutableStateOf<String?>(null) }
         var extra by remember { mutableStateOf("") }
         BackHandler { onClose() }
         LaunchedEffect(p.s.id) { runCatching { details(p.s.id) }.onSuccess { chapters = it.first; extra = it.second } }
@@ -443,7 +458,7 @@ class MangaRadarActivity : ComponentActivity() {
                 Column {
                     Text(p.s.title, color = MinimalColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     Text("★ ${"%.1f".format(p.rating)}" + (if (p.year.isNotBlank()) " · ${p.year}" else ""), color = MinimalColors.TextSecondary, fontSize = 14.sp)
-                    Text(chapters?.let { "${fmt(it)} Kapitel" } ?: "Kapitel werden geladen …", color = MinimalColors.TextPrimary, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+                    Text(chapters ?: "Kapitel werden geladen …", color = MinimalColors.TextPrimary, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
                 }
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
