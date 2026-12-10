@@ -146,8 +146,8 @@ object BookStore {
                         val metaEntry = metaMap[rel]
                         val genre = when {
                             metaEntry != null && metaEntry.genre.isNotBlank() -> metaEntry.genre
+                            root.name.equals("Mangas", ignoreCase = true) -> "Mangas" // also Mihon's local/ & downloads/
                             parts.size >= 2 -> parts[0]
-                            root.name.equals("Mangas", ignoreCase = true) -> "Mangas"
                             else -> "Bücher"
                         }
                         val lang = metaEntry?.lang?.lowercase() ?: ""
