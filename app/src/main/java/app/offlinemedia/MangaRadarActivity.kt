@@ -14,6 +14,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,13 +37,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -97,7 +106,16 @@ class MangaRadarActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         series.addAll(load())
-        setContent { RadarScreen() }
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = MinimalColors.TextPrimary, onPrimary = MinimalColors.PillActiveFg,
+                    background = MinimalColors.Bg, onBackground = MinimalColors.TextPrimary,
+                    surface = MinimalColors.SurfaceElevated, onSurface = MinimalColors.TextPrimary,
+                    onSurfaceVariant = MinimalColors.TextSecondary,
+                )
+            ) { RadarScreen() }
+        }
     }
 
     // ---- storage ----------------------------------------------------------------------------
@@ -160,6 +178,44 @@ class MangaRadarActivity : ComponentActivity() {
         }
     }
 
+    data class Pick(val s: Series, val year: String, val rating: Double, val desc: String)
+
+    /** Best-rated Fantasy-Action manhwa (MangaUpdates Bayesian rating), cached for a day. */
+    private suspend fun topPicks(): List<Pick> = withContext(Dispatchers.IO) {
+        val cached = prefs.getString("top", null)
+        val fresh = System.currentTimeMillis() - prefs.getLong("topAt", 0L) < 24 * 3600_000L
+        val json = if (cached != null && fresh) JSONObject(cached) else http(
+            API + "/series/search",
+            JSONObject().put("type", JSONArray().put("Manhwa"))
+                .put("genre", JSONArray().put("Action").put("Fantasy"))
+                .put("orderby", "rating").put("perpage", 100).toString()
+        ).also { prefs.edit().putString("top", it.toString()).putLong("topAt", System.currentTimeMillis()).apply() }
+        val arr = json.optJSONArray("results") ?: JSONArray()
+        (0 until arr.length()).map { i ->
+            val r = arr.getJSONObject(i).getJSONObject("record")
+            Pick(
+                s = Series(
+                    id = r.getLong("series_id"), title = r.optString("title"),
+                    cover = r.optJSONObject("image")?.optJSONObject("url")?.optString("thumb") ?: "",
+                ),
+                year = r.optString("year"),
+                rating = r.optDouble("bayesian_rating", 0.0),
+                desc = r.optString("description").replace(Regex("<[^>]*>|\\[|\\]\\([^)]*\\)|[*_#]"), " ")
+                    .replace(Regex("\\s+"), " ").trim(),
+            )
+        }
+    }
+
+    private fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()) ?: emptySet()
+
+    /** Chapter count & status text for the info page. */
+    private suspend fun details(id: Long): Pair<Double?, String> = withContext(Dispatchers.IO) {
+        val d = http("$API/series/$id")
+        val status = d.optString("status").replace(Regex("\\s+"), " ").trim()
+        val genres = d.optJSONArray("genres")?.let { a -> (0 until a.length()).joinToString(", ") { a.getJSONObject(it).optString("genre") } } ?: ""
+        d.optDouble("latest_chapter").takeUnless { it.isNaN() } to listOf(status, genres).filter { it.isNotBlank() }.joinToString("\n\n")
+    }
+
     private suspend fun refreshAll(): Int = withContext(Dispatchers.IO) {
         var failed = 0
         for (s in series.toList()) {
@@ -177,6 +233,7 @@ class MangaRadarActivity : ComponentActivity() {
     private fun RadarScreen() {
         var reading by remember { mutableStateOf<Series?>(null) }
         var searching by remember { mutableStateOf(false) }
+        var discovering by remember { mutableStateOf(false) }
         var edit by remember { mutableStateOf<Series?>(null) }
         var refreshing by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
@@ -205,17 +262,21 @@ class MangaRadarActivity : ComponentActivity() {
                 }
                 searching = false
             }
+            discovering -> DiscoverScreen(onClose = { discovering = false }) { s ->
+                if (series.none { it.id == s.id }) { series.add(0, s); save(); refresh() }
+            }
             else -> Column(Modifier.fillMaxSize().background(MinimalColors.Bg).statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { finish() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = MinimalColors.TextPrimary) }
                     Text("Manga-Radar", color = MinimalColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { discovering = true }) { Icon(Icons.Filled.Explore, "Entdecken", tint = MinimalColors.TextPrimary) }
                     IconButton(onClick = { refresh() }) { Icon(Icons.Filled.Refresh, "Aktualisieren", tint = MinimalColors.TextPrimary) }
                     IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Add, "Serie hinzufügen", tint = MinimalColors.TextPrimary) }
                 }
                 if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MinimalColors.TextPrimary, trackColor = MinimalColors.Hairline)
                 if (series.isEmpty()) {
                     Text(
-                        "Noch keine Serien.\nMit + eine Serie suchen und hinzufügen.",
+                        "Noch keine Serien.\nMit dem Kompass die besten Fantasy-Action-Manhwa entdecken oder mit + nach Namen suchen.",
                         color = MinimalColors.TextSecondary, fontSize = 15.sp, modifier = Modifier.padding(24.dp)
                     )
                 }
@@ -299,6 +360,101 @@ class MangaRadarActivity : ComponentActivity() {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MinimalColors.TextPrimary, trackColor = MinimalColors.Hairline)
             LazyColumn(Modifier.fillMaxSize()) {
                 items(results, key = { it.id }) { s -> SeriesRow(s, onOpen = { onPick(s) }, onLong = { onPick(s) }) }
+            }
+        }
+    }
+
+    @Composable
+    private fun DiscoverScreen(onClose: () -> Unit, onFollow: (Series) -> Unit) {
+        var picks by remember { mutableStateOf<List<Pick>?>(null) }
+        var hide by remember { mutableStateOf(hidden()) }
+        var info by remember { mutableStateOf<Pick?>(null) }
+        fun hideIt(p: Pick, done: Boolean) {
+            hide = hide + p.s.id.toString()
+            prefs.edit().putStringSet("hidden", hide).apply()
+            if (done) prefs.edit().putStringSet("done", (prefs.getStringSet("done", emptySet()) ?: emptySet()) + p.s.id.toString()).apply()
+        }
+        info?.let { p ->
+            InfoScreen(p, following = series.any { it.id == p.s.id }, onClose = { info = null },
+                onFollow = { onFollow(p.s) }, onDone = { hideIt(p, true); info = null }, onNope = { hideIt(p, false); info = null })
+            return
+        }
+        BackHandler { onClose() }
+        LaunchedEffect(Unit) {
+            picks = runCatching { topPicks() }.getOrElse {
+                Toast.makeText(this@MangaRadarActivity, "Liste nicht ladbar (offline?)", Toast.LENGTH_SHORT).show(); emptyList()
+            }
+        }
+        Column(Modifier.fillMaxSize().background(MinimalColors.Bg).statusBarsPadding().navigationBarsPadding()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = MinimalColors.TextPrimary) }
+                Column {
+                    Text("Top Fantasy-Action-Manhwa", color = MinimalColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Antippen = Infos · + folgen · ✕ ausblenden", color = MinimalColors.TextSecondary, fontSize = 12.sp)
+                }
+            }
+            val list = picks
+            if (list == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MinimalColors.TextPrimary, trackColor = MinimalColors.Hairline)
+            LazyColumn(Modifier.fillMaxSize()) {
+                val visible = list.orEmpty().filter { it.s.id.toString() !in hide }
+                items(visible.size, key = { visible[it].s.id }) { i ->
+                    val p = visible[i]
+                    val following = series.any { it.id == p.s.id }
+                    Row(Modifier.fillMaxWidth().clickable { info = p }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
+                        AsyncImage(
+                            model = p.s.cover.ifBlank { null }, contentDescription = null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(64.dp, 92.dp).clip(RoundedCornerShape(6.dp)).background(MinimalColors.SurfaceElevated)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("${i + 1}. ${p.s.title}", color = MinimalColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("★ ${"%.1f".format(p.rating)}" + (if (p.year.isNotBlank()) " · ${p.year}" else ""), color = MinimalColors.TextSecondary, fontSize = 12.sp)
+                            if (p.desc.isNotBlank()) Text(p.desc, color = MinimalColors.TextMuted, fontSize = 12.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(onClick = { if (!following) onFollow(p.s) }) {
+                                Icon(if (following) Icons.Filled.Check else Icons.Filled.Add, if (following) "Folgst du" else "Folgen", tint = MinimalColors.TextPrimary)
+                            }
+                            if (!following) IconButton(onClick = { hideIt(p, false) }) { Icon(Icons.Filled.Close, "Ausblenden", tint = MinimalColors.TextMuted) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun InfoScreen(p: Pick, following: Boolean, onClose: () -> Unit, onFollow: () -> Unit, onDone: () -> Unit, onNope: () -> Unit) {
+        var chapters by remember { mutableStateOf<Double?>(null) }
+        var extra by remember { mutableStateOf("") }
+        BackHandler { onClose() }
+        LaunchedEffect(p.s.id) { runCatching { details(p.s.id) }.onSuccess { chapters = it.first; extra = it.second } }
+        Column(
+            Modifier.fillMaxSize().background(MinimalColors.Bg).statusBarsPadding().navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+        ) {
+            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück", tint = MinimalColors.TextPrimary) }
+            Row(Modifier.padding(horizontal = 16.dp)) {
+                AsyncImage(
+                    model = p.s.cover.ifBlank { null }, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(110.dp, 160.dp).clip(RoundedCornerShape(8.dp)).background(MinimalColors.SurfaceElevated)
+                )
+                Spacer(Modifier.width(14.dp))
+                Column {
+                    Text(p.s.title, color = MinimalColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("★ ${"%.1f".format(p.rating)}" + (if (p.year.isNotBlank()) " · ${p.year}" else ""), color = MinimalColors.TextSecondary, fontSize = 14.sp)
+                    Text(chapters?.let { "${fmt(it)} Kapitel" } ?: "Kapitel werden geladen …", color = MinimalColors.TextPrimary, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (following) Text("✓ Du folgst dieser Serie", color = MinimalColors.TextSecondary)
+                else {
+                    Button(onClick = onFollow, modifier = Modifier.fillMaxWidth()) { Text("Folgen & lesen") }
+                    OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Schon gelesen") }
+                    OutlinedButton(onClick = onNope, modifier = Modifier.fillMaxWidth()) { Text("Kein Interesse") }
+                }
+                if (p.desc.isNotBlank()) Text(p.desc, color = MinimalColors.TextPrimary, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 8.dp))
+                if (extra.isNotBlank()) Text(extra, color = MinimalColors.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
             }
         }
     }
